@@ -1,0 +1,79 @@
+/* Sign-in page. No external references, imports or web fonts: vite would
+   inline a small referenced file as data:, which the app CSP's img-src 'self' blocks. */
+.signin {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  background: linear-gradient(135deg, #312e81, #1d4ed8 50%, #0d9488);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+.signin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #fff;
+  color: #111827;
+  width: 100%;
+  max-width: 360px;
+  box-sizing: border-box;
+  padding: 24px;
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+}
+
+.signin-logo {
+  display: block;
+  margin: 0 auto 16px;
+  width: 240px;
+  max-width: 100%;
+  height: 80px;
+  object-fit: contain;
+}
+
+.signin-card label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.signin-card input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 16px;
+  padding: 10px 12px;
+  border: 1px solid #9ca3af;
+  border-radius: 6px;
+}
+
+.signin-card button {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 16px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: #1d4ed8;
+  color: #fff;
+  cursor: pointer;
+}
+
+.signin-card input:focus-visible,
+.signin-card button:focus-visible {
+  outline: 3px solid #0d9488;
+  outline-offset: 2px;
+}
+
+.signin-error {
+  color: #b91c1c;
+  font-size: 14px;
+  min-height: 1.2em;
+  margin: 0;
+}

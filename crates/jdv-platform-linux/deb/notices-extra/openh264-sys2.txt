@@ -1,0 +1,2 @@
+openh264-sys2 is licensed under BSD-2-Clause, and its crates.io source holds no licence file. It comes from the
+same repository and authors as openh264: the full text, with its copyright line, is under openh264 in this file.

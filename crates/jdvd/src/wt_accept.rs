@@ -1,0 +1,167 @@
+//! The admission decision for a QUIC (WebTransport) attempt: a Retry until the address is
+//! validated, then the per-source rate, then a slot of the connection pool. No
+//! I/O, no locking and no clock: the caller holds the limiter and the pool, and passes `now`.
+//!
+//! The order is the TCP accept loop's: the per-source rate first, then the shared 64-slot
+//! pool, so a source over its rate takes no slot and evicts nobody.
+
+use std::net::IpAddr;
+use std::time::Instant;
+
+use crate::conn_limits::{Admit, Limits};
+use crate::ratelimit::{Conn, Limiter};
+use crate::server::Refused;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// The address isn't validated yet: send a Retry, count nothing.
+    Retry,
+    /// Refuse the attempt.
+    Refuse(Refused),
+    /// Admitted as `id`; the caller must close the `evicted` connection.
+    Admit { id: u64, evicted: Option<u64> },
+}
+
+pub fn decide(
+    validated: bool,
+    src: IpAddr,
+    limiter: &mut Limiter,
+    limits: &mut Limits,
+    now: Instant,
+) -> Decision {
+    if !validated {
+        return Decision::Retry;
+    }
+    if limiter
+        .check_conn(Conn::QuicHandshake, src.into(), now)
+        .is_err()
+    {
+        return Decision::Refuse(Refused::Rate);
+    }
+    match limits.admit(src.into()) {
+        Admit::Accepted { id, evicted } => Decision::Admit { id, evicted },
+        Admit::Refused => Decision::Refuse(Refused::Slots),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    /// The `n`th address of the benchmarking range, never a real one.
+    fn ip(n: u32) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::from(0xc612_0000 + n))
+    }
+
+    fn admitted(d: Decision) -> (u64, Option<u64>) {
+        match d {
+            Decision::Admit { id, evicted } => (id, evicted),
+            d => panic!("{d:?}, not admitted"),
+        }
+    }
+
+    /// A connection admitted as the TCP accept loop admits it: its rate, then a slot.
+    fn tcp(rl: &mut Limiter, l: &mut Limits, src: IpAddr, now: Instant) -> u64 {
+        rl.check_conn(Conn::TlsHandshake, src.into(), now).unwrap();
+        match l.admit(src.into()) {
+            Admit::Accepted { id, .. } => id,
+            Admit::Refused => panic!("refused"),
+        }
+    }
+
+    #[test]
+    fn unvalidated_touches_nothing() {
+        let (now, mut rl, mut l) = (Instant::now(), Limiter::default(), Limits::default());
+        for _ in 0..1000 {
+            assert_eq!(decide(false, ip(1), &mut rl, &mut l, now), Decision::Retry);
+        }
+        assert_eq!(l.count(), 0);
+        for _ in 0..60 {
+            assert_eq!(
+                rl.check_conn(Conn::QuicHandshake, ip(1).into(), now),
+                Ok(())
+            );
+        }
+        assert!(
+            rl.check_conn(Conn::QuicHandshake, ip(1).into(), now)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn over_rate_takes_no_slot() {
+        let (now, mut rl, mut l) = (Instant::now(), Limiter::default(), Limits::default());
+        // 63 slots held by sources 100..=162; then source 1 takes the 64th.
+        for n in 100..163 {
+            tcp(&mut rl, &mut l, ip(n), now);
+        }
+        let first = admitted(decide(true, ip(1), &mut rl, &mut l, now)).0;
+        assert_eq!(l.count(), 64);
+        // Source 2 has used its 60 QUIC handshakes this minute, without taking a slot.
+        for _ in 0..60 {
+            rl.check_conn(Conn::QuicHandshake, ip(2).into(), now)
+                .unwrap();
+        }
+        for _ in 0..10 {
+            assert_eq!(
+                decide(true, ip(2), &mut rl, &mut l, now),
+                Decision::Refuse(Refused::Rate)
+            );
+        }
+        assert_eq!(l.count(), 64);
+        // Nobody was evicted: a newcomer still evicts the oldest holder, source 100's first.
+        assert_eq!(
+            admitted(decide(true, ip(3), &mut rl, &mut l, now)),
+            (first + 1, Some(0))
+        );
+    }
+
+    #[test]
+    fn pool_is_shared_with_tcp() {
+        let (now, mut rl, mut l) = (Instant::now(), Limiter::default(), Limits::default());
+        // Source 1 holds 8, sources 2..=57 one each: 64 slots, all taken by the TCP loop.
+        let oldest = tcp(&mut rl, &mut l, ip(1), now);
+        for _ in 1..8 {
+            tcp(&mut rl, &mut l, ip(1), now);
+        }
+        for n in 2..=57 {
+            tcp(&mut rl, &mut l, ip(n), now);
+        }
+        assert_eq!(l.count(), 64);
+        // A QUIC attempt from a new source evicts the largest holder's oldest.
+        let (_, evicted) = admitted(decide(true, ip(99), &mut rl, &mut l, now));
+        assert_eq!(evicted, Some(oldest));
+        assert_eq!(l.count(), 64);
+        // Source 1, still the largest holder (7), is refused.
+        assert_eq!(
+            decide(true, ip(1), &mut rl, &mut l, now),
+            Decision::Refuse(Refused::Slots)
+        );
+        assert_eq!(l.count(), 64);
+    }
+
+    #[test]
+    fn eight_per_source_across_both() {
+        let (now, mut rl, mut l) = (Instant::now(), Limiter::default(), Limits::default());
+        for _ in 0..4 {
+            tcp(&mut rl, &mut l, ip(1), now);
+            admitted(decide(true, ip(1), &mut rl, &mut l, now));
+        }
+        assert_eq!(l.count(), 8);
+        assert_eq!(
+            decide(true, ip(1), &mut rl, &mut l, now),
+            Decision::Refuse(Refused::Slots)
+        );
+        assert_eq!(l.admit(ip(1).into()), Admit::Refused);
+        admitted(decide(true, ip(2), &mut rl, &mut l, now));
+    }
+
+    /// `Conn::QuicHandshake` carries no `expect(dead_code)`: `decide` makes the variant live, so
+    /// such an expectation is unfulfilled and clippy's `-D warnings` fails.
+    #[test]
+    fn ratelimit_expects_no_dead_code() {
+        let src = include_str!("ratelimit.rs");
+        assert!(!src.contains("expect(dead_code"));
+    }
+}

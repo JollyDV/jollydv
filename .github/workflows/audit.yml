@@ -1,0 +1,30 @@
+name: audit
+# Daily advisory check: RustSec advisories for the workspace and npm advisories for the web client, against the
+# committed lock files. A new advisory turns this red without blocking PRs;
+# ci.yml's own cargo deny and npm audit lines block PRs.
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    name: audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: cargo deny (advisories)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      # npm audit reads the lock file; no install is needed.
+      - name: npm audit (web)
+        working-directory: web
+        run: |
+          npm audit --audit-level=high
+          npm audit --omit=dev --audit-level=low

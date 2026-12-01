@@ -1,0 +1,8 @@
+{
+  "cbor_b64": "o2dkZXNrdG9wZW90aGVyZ2NhcHR1cmVnd2FpdGluZ2ZyZWFzb25tb3RoZXJfZGVza3RvcA==",
+  "value": {
+    "desktop": "other",
+    "capture": "waiting",
+    "reason": "other_desktop"
+  }
+}

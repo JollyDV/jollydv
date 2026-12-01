@@ -1,0 +1,18 @@
+# Overrides for lint-deb.sh, packed at /usr/share/lintian/overrides/jollydv. One
+# comment with the reason above each. An error about the maintainer scripts, conffiles or permissions is never
+# overridden: it is fixed in the package.
+
+# /usr/bin/jdv, the CLI, has no man page yet: it prints its own usage, and a man page is a follow-up issue.
+jollydv: no-manual-page
+
+# The package is packed from the tree by build-deb.sh, not from a Debian source package, so its version has no
+# Debian revision and lintian takes it as native; build-deb.sh names the changelog changelog.Debian.gz all the same.
+jollydv: wrong-name-for-changelog-of-native-package
+
+# postinst and postrm call `systemctl --system daemon-reload` directly, and postinst's `systemctl is-active` only
+# reads jdvd's state, for the live-session check; every start, stop, enable and disable goes through
+# deb-systemd-helper or deb-systemd-invoke.
+jollydv: maintainer-script-calls-systemctl
+
+# The web bundle's index.html under /usr/share/jdv/web is the browser client, not documentation.
+jollydv: package-contains-documentation-outside-usr-share-doc

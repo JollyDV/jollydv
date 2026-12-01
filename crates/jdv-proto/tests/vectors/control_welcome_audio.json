@@ -1,0 +1,23 @@
+{
+  "cbor_b64": "pWVwcm90bwFmY29kZWNzgWN2cDltZGVmYXVsdF9jb2RlY2N2cDlqZXh0ZW5zaW9uc6FpY2xpcGJvYXJkpWd2ZXJzaW9uAWdjaGFubmVsEGV0eXBlc4IZEAAZEAFocHJpb3JpdHlkYnVsa2htYXhfYm9keRoAAQAAZWF1ZGlvZG9wdXM=",
+  "value": {
+    "audio": "opus",
+    "codecs": [
+      "vp9"
+    ],
+    "default_codec": "vp9",
+    "extensions": {
+      "clipboard": {
+        "channel": 16,
+        "max_body": 65536,
+        "priority": "bulk",
+        "types": [
+          4096,
+          4097
+        ],
+        "version": 1
+      }
+    },
+    "proto": 1
+  }
+}

@@ -1,0 +1,36 @@
+# Settings for jdvd.service (JollyDV).
+#
+# JDVD_OPTS holds extra jdvd flags, after the package's own --web-dir and --agent-path. A repeated flag keeps
+# its last value, so a flag here overrides either of those. Values can't contain spaces.
+# A change takes effect at `systemctl restart jdvd`, which ends every session.
+#
+# The flags, with their defaults:
+#   --agent-path PATH       the agent binary (the unit passes /usr/lib/jdv/jdv-agent)
+#   --session-worker-path PATH  each session's worker, root-owned (default: /usr/lib/jdv/jdv-session-worker)
+#   --xkb-layout NAME       keyboard layout of new sessions (default: us)
+#   --max-bitrate-bps N     encoder bitrate ceiling (default: 10000000)
+#   --max-fps N             frame rate ceiling (default: 30)
+#   --idle-timeout SECS     end a session left unattended this long (default: off)
+#   --tls-cert PATH         PEM certificate, with --tls-key (default: self-signed)
+#   --tls-key PATH          PEM private key, with --tls-cert
+#   --openh264-path PATH    leave this alone: the agent and jdv-openh264 use the fixed path
+#                           /usr/lib/jdv/libopenh264.so, so pointing jdvd elsewhere makes it offer H.264
+#                           that the agent can't encode, or hide H.264 that it can.
+#                           OpenH264 Video Codec provided by Cisco Systems, Inc.
+#   --web-dir DIR           the web bundle (the unit passes /usr/share/jdv/web)
+#   --source-url URL        where this build's source code is (default: this build's repository)
+#   --allow-root            let root sign in, with a warning each time (default: refused)
+#   --file-transfer on|off  file upload and download; off refuses each offer and makes no jdv-files folder (default: on)
+#   --clipboard on|off      clipboard text both ways; off relays none (default: on)
+#   --file-quota-transfers N  file transfers per session per rolling hour, 1 to 10000 (default: 1000)
+#   --file-quota-gib N      GiB offered per session per rolling hour, 1 to 1024 (default: 16)
+#   --audio on|off          desktop sound to the browser; adds up to 96 kbit/s beside --max-bitrate-bps (default: on)
+#   --webtransport on|off   a second transport over UDP on the same port number (default: off; Linux only)
+#
+# Example, a certbot certificate:
+#   JDVD_OPTS="--tls-cert /etc/letsencrypt/live/example.org/fullchain.pem --tls-key /etc/letsencrypt/live/example.org/privkey.pem"
+JDVD_OPTS=""
+
+# The unit reads this file as its EnvironmentFile, so a variable set here reaches jdvd. Uncomment, on a line
+# of its own, to turn on jdvd's debug log:
+#JDV_LOG=debug

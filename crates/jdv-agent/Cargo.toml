@@ -1,0 +1,36 @@
+[package]
+name = "jdv-agent"
+description = "Per-session agent: capture, encode, input, clipboard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+jdv-capture = { version = "0.2.0-beta.2", path = "../jdv-capture" }
+jdv-codec = { version = "0.2.0-beta.2", path = "../jdv-codec" }
+jdv-input = { version = "0.2.0-beta.2", path = "../jdv-input" }
+jdv-proto = { version = "0.2.0-beta.2", path = "../jdv-proto" }
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+x11rb = { version = "0.14.0", features = ["randr", "xfixes"] }
+rustix = { version = "1", default-features = false, features = ["std", "stdio", "time", "event", "fs", "process", "rand"] }
+
+# The inherited pipe ends and the selftest's identity and line, the desktop seam and the shared
+# clock, and the display calls; `unsafe` stays there.
+[target.'cfg(windows)'.dependencies]
+jdv-platform-win = { path = "../jdv-platform-win" }
+
+# win_store's and win_source's tests, against the platform's fakes, on every target.
+[dev-dependencies]
+jdv-platform-win = { path = "../jdv-platform-win" }
+
+[features]
+# Video only, no tiles: the baseline that bandwidth with tiles must not be worse than.
+tiles-off = []
+
+[lints]
+workspace = true

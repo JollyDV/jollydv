@@ -1,0 +1,20 @@
+{
+  "cbor_b64": "pWVwcm90bwFmY29kZWNzgmRoMjY0Y3ZwOWdtYXhfcmVzghkHgBkEOGl0cmFuc3BvcnSBYndzamV4dGVuc2lvbnOhaWNsaXBib2FyZAE=",
+  "value": {
+    "codecs": [
+      "h264",
+      "vp9"
+    ],
+    "extensions": {
+      "clipboard": 1
+    },
+    "max_res": [
+      1920,
+      1080
+    ],
+    "proto": 1,
+    "transport": [
+      "ws"
+    ]
+  }
+}

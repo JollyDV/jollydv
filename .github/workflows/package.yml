@@ -1,0 +1,125 @@
+# The .deb build, lint and container install test, then the transitional package and the upgrade test from v0.1.0's
+# package. Its artifact is what a clean-machine install check installs. The pull_request paths are kept narrow on
+# purpose: a red run blocks the merge where the repository's rules require it, so a packaging, Docker or
+# OpenH264-download fault must not turn every crate's PR red. A push to develop or main uses the wide set; a red run
+# there blocks no PR.
+name: package
+
+on:
+  pull_request:
+    paths:
+      - "crates/jdv-platform-linux/deb/**"
+      - "crates/jdv-platform-linux/data/**"
+      - ".github/workflows/package.yml"
+  push:
+    branches: [develop, main]
+    paths:
+      - "crates/**"
+      - "web/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - ".github/workflows/package.yml"
+  workflow_dispatch:
+
+# One run per PR commit: a new commit on a PR cancels that PR's older run, as in ci.yml (only the head commit's runs
+# count). A branch's push runs queue in one group, never cancelled while they run: one runs, one waits, and a newer
+# push replaces the waiting one, so `jdv-deb` comes from the newest queued head. A manual run has a group of its own.
+concurrency:
+  group: package-${{ github.event.pull_request.number || (github.event_name == 'push' && format('push-{0}', github.ref_name)) || format('{0}-{1}', github.event_name, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04 # the package depends on 24.04's libraries, and ubuntu-latest will move
+    timeout-minutes: 45
+    # Every action is pinned by commit SHA, its version in a comment; a pinned `uses:` step keeps its old display
+    # name through `name:`, so per-step CI history still matches it.
+    steps:
+      - name: Run actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # no build step can read GITHUB_TOKEN
+      # The upgrade test's old package is v0.1.0's packaging (below): its tag is looked up and fetched here. A
+      # repository whose history starts after v0.1.0 has no such tag: the upgrade test is then skipped, and says so.
+      # Once it has releases of its own, the test can upgrade from the newest earlier one instead. The token reaches
+      # git in this step only, through its environment (not argv, not .git/config), and the step runs before any
+      # install or build step, so no `git` shim a build puts on PATH sees it here; the checkout keeps none. (The
+      # checkout's own post-job cleanup still runs `git` from PATH with the token in its environment.)
+      - name: Look for the v0.1.0 tag
+        id: old
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          printf '::%s::%s\n' add-mask "$auth"  # printf, not a literal: the identifiers check reads the literal as an IPv6 address
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          rc=0; git ls-remote --exit-code --tags origin refs/tags/v0.1.0 > /dev/null || rc=$?
+          case $rc in
+          0) git fetch --no-tags --depth=1 origin +refs/tags/v0.1.0:refs/tags/v0.1.0
+             echo "present=true" >> "$GITHUB_OUTPUT" ;;
+          2) echo "::notice::no tag v0.1.0 in this repository: the upgrade test is skipped"
+             echo "present=false" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::cannot list origin's tags (git ls-remote exited $rc)"; exit 1 ;;
+          esac
+      - name: Build dependencies (as ci.yml) and lintian
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libvpx-dev libclang-dev pkg-config lintian libpulse-dev cmake
+      # the pinned toolchain, as ci.yml's
+      - name: Run dtolnay/rust-toolchain@1.99.1
+        uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1 branch
+      # As ci.yml's: only a push to main saves; a pull request restores and never saves; keyed on the toolchain and
+      # Cargo.lock by rust-cache, under an ISO-week prefix so a new week starts cold.
+      - name: cache week (ISO)
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Rust cache (saved from main pushes only)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v0-rust-${{ steps.week.outputs.week }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Run actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+          token: "" # not the job token: its post step runs after the build, which can put anything on PATH
+      - name: Build the .deb
+        run: crates/jdv-platform-linux/deb/build-deb.sh --src . --sha "$GITHUB_SHA" --out out
+      - name: Lint the .deb
+        run: crates/jdv-platform-linux/deb/lint-deb.sh out/*.deb
+      - name: Lintian test
+        run: cargo test -p jdv-platform-linux --test deb_lint --locked
+        env:
+          JDV_LINTIAN: "1"
+      - name: Container install test
+        run: crates/jdv-platform-linux/deb/run-install-test.sh out/*.deb
+      # The transitional jdv package, from the one jollydv package in out/, and its lint.
+      - name: Build the transitional .deb
+        run: crates/jdv-platform-linux/deb/build-transitional-deb.sh --from out/jollydv_*.deb --out trans
+      - name: Lint the transitional .deb
+        run: crates/jdv-platform-linux/deb/lint-deb.sh trans/*.deb
+      # v0.1.0's packaging around this build's binaries, the old package of the upgrade test. v0.1.0's Cargo.toml says
+      # 0.0.0, so the old package is 0.0.0~git..., below Breaks' bound. The tag was fetched before the build; git here
+      # reads only the local repository, with no token.
+      - name: Build the v0.1.0 jdv package
+        if: steps.old.outputs.present == 'true'
+        run: |
+          mkdir old
+          git archive v0.1.0 crates/jdv-platform-linux/deb crates/jdv-platform-linux/data LICENSE Cargo.toml | tar -x -C old
+          python3 -I crates/jdv-platform-linux/deb/notices.py . "$RUNNER_TEMP/notices.txt"
+          old/crates/jdv-platform-linux/deb/build-deb.sh --bin-dir target/release --web-dir web/dist \
+            --notices "$RUNNER_TEMP/notices.txt" --sha "$(git rev-parse 'v0.1.0^{commit}')" --out old-out
+      - name: Container upgrade test
+        if: steps.old.outputs.present == 'true'
+        run: crates/jdv-platform-linux/deb/run-upgrade-test.sh old-out/*.deb out/*.deb trans/*.deb
+      # The artifact keeps one flat folder: jollydv_<version>_amd64.deb and jdv_<version>_all.deb side by side.
+      - name: Add the transitional .deb to the artifact
+        run: cp trans/*.deb out/
+      - name: Run actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jdv-deb
+          path: out/*.deb
+          retention-days: 7
+          if-no-files-found: error

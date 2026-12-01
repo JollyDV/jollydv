@@ -1,0 +1,25 @@
+# --- secrets and local config: never committed ---
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+.ssh/
+id_*
+
+# --- build output ---
+__pycache__/
+*.pyc
+target/
+node_modules/
+web/dist/
+dist/
+*.log
+
+# --- editor / OS ---
+.DS_Store
+.idea/
+.vscode/settings.json
+*.swp
+*.code-workspace

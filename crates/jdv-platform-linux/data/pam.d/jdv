@@ -1,0 +1,12 @@
+# Installed as /etc/pam.d/jdv: jdvd's sign-in check, then the login session's stack.
+# nodelay: jdvd rate-limits logins itself. pam_nologin refuses non-root users while /etc/nologin exists.
+auth required pam_unix.so nodelay
+account required pam_nologin.so
+account required pam_unix.so
+session required pam_limits.so
+session required pam_env.so readenv=1 user_readenv=0
+session required pam_env.so readenv=1 envfile=/etc/default/locale user_readenv=0
+session optional pam_keyinit.so force revoke
+session required pam_loginuid.so
+session required pam_unix.so
+session required pam_systemd.so

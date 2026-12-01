@@ -1,0 +1,15 @@
+Template: jollydv/openh264
+Type: boolean
+Default: false
+Description: Download Cisco's OpenH264 codec, so that JollyDV can use H.264?
+ OpenH264 Video Codec provided by Cisco Systems, Inc.
+ .
+ With OpenH264, JollyDV streams H.264 to browsers that decode it. Without it,
+ H.264 is off and JollyDV uses VP9, which Chrome and Firefox decode.
+ .
+ If you accept, Cisco's prebuilt library is downloaded from Cisco over HTTPS
+ and checked against a pinned SHA-256 hash before it is installed as
+ /usr/lib/jdv/libopenh264.so. It is not part of this package.
+ .
+ To change the answer later, run "dpkg-reconfigure jollydv" with
+ no JollyDV session open.

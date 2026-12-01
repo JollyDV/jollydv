@@ -1,0 +1,68 @@
+# Reviewed exceptions to .github/scripts/identifiers.sh, one a line: `<path> <kind>`, the path from the repository's
+# root (`*` matches across `/`). A line exempts the files it names from that one kind; a line that exempts nothing
+# fails the scan. Add one by a reviewed PR, with a comment saying why the hit is not personal data, an ID or an
+# address of anyone's, and never to get a change through.
+
+# Upstream author addresses in the verbatim crates.io imports (docs/THIRD_PARTY.md), whose attribution stays intact.
+third_party/vpx-encode/Cargo.toml email
+third_party/vpx-encode/Cargo.toml.orig email
+third_party/openh264/Cargo.toml email
+
+# Test fixtures and examples in the IPv4 documentation ranges of RFC 5737, which no network routes: firewall scopes,
+# CIDR and range parsing, peer addresses. These files hold no other address but the unspecified one, dotted netmasks
+# and, in args.rs, an out-of-range octet that the parser must refuse.
+crates/jdv-platform-win-setup/package/install.ps1 ipv4
+crates/jdv-platform-win-setup/src/win/firewall.rs ipv4
+crates/jdv-platform-win-setup/tests/args.rs ipv4
+crates/jdv-platform-win-setup/tests/check.rs ipv4
+crates/jdv-platform-win-setup/tests/cli_parse.rs ipv4
+crates/jdv-platform-win-setup/tests/manifest.rs ipv4
+crates/jdvd/src/lifecycle.rs ipv4
+crates/jdvd/src/login.rs ipv4
+crates/jdvd/src/ratelimit.rs ipv4
+crates/jdvd/src/sessions.rs ipv4
+crates/jdvd/src/win_login.rs ipv4
+# Loopback sources other than the usual one (RFC 1122's 127/8), named by the connection-limit log lines tests expect.
+crates/jdvd/src/server.rs ipv4
+
+# IPv6 test fixtures and examples in the documentation prefixes of RFC 3849 and RFC 9637, and one link-local
+# address (RFC 4291) with a zone: firewall scopes, address parsing, peer addresses, rate-limit buckets. These files
+# hold no other address.
+crates/jdv-platform-win-setup/src/win/firewall.rs ipv6
+crates/jdv-platform-win-setup/tests/args.rs ipv6
+crates/jdv-platform-win-setup/tests/check.rs ipv6
+crates/jdv-platform-win-setup/tests/fake.rs ipv6
+crates/jdv-platform-win-setup/tests/install_plan.rs ipv6
+crates/jdv-platform-win-setup/tests/lifecycle.rs ipv6
+crates/jdv-platform-win-setup/tests/manifest.rs ipv6
+crates/jdv-platform-win-setup/tests/system.rs ipv6
+crates/jdv-platform-win-setup/tests/upgrade_plan.rs ipv6
+crates/jdvd/src/login.rs ipv6
+crates/jdvd/src/ratelimit.rs ipv6
+crates/jdvd/src/win_login.rs ipv6
+# The IPv6 loopback address, as a remote host in tests and in a URL test, and, not an address, the start of a
+# cgroup v2 line of /proc/self/cgroup (hierarchy 0, no controllers).
+crates/jdv-platform-linux/src/spawn.rs ipv6
+crates/jdv-platform-linux/src/worker_args.rs ipv6
+crates/jdv-platform-linux/src/worker_client.rs ipv6
+web/src/spike.test.ts ipv6
+
+# Not an ID: the GUID of Windows' system catalog directory under System32\CatRoot, the same on every installation.
+crates/jdv-platform-win-setup/src/win/trust.rs uuid
+
+# User principal names in the reserved .example domain (RFC 2606), as test fixtures for account-name parsing.
+crates/jdv-platform-win/src/account.rs email
+crates/jdvd/src/win_login.rs email
+# The package's Maintainer field: the project's GitHub noreply address, which receives no mail. control.in sets it;
+# the transitional package's test asserts the same field.
+crates/jdv-platform-linux/deb/control.in email
+crates/jdv-platform-linux/tests/deb_transitional.rs email
+# Not an address: a systemd unit's name, user@ and a uid, in a cgroup path, a test case of the session-ID parser.
+crates/jdv-platform-linux/src/worker_args.rs email
+# A fixture repository's committer, in the reserved .invalid domain (RFC 2606), in two CI scripts' self-tests.
+.github/scripts/changes.sh email
+.github/scripts/stack-size.sh email
+
+# The protocol's golden CBOR vectors: binary by design, so a person reads each one in review. The scan still reads
+# them byte by byte for every other kind.
+crates/jdv-proto/tests/vectors/*.cbor binary

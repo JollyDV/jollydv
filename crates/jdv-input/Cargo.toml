@@ -1,0 +1,30 @@
+[package]
+name = "jdv-input"
+description = "Input injection: XTest/uinput (Linux), SendInput (Windows)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jdv-proto = { version = "0.2.0-beta.2", path = "../jdv-proto" }
+
+[target.'cfg(unix)'.dependencies]
+x11rb = { version = "0.14.0", features = ["xtest"] }
+
+# Only the features holding the Win32 calls `sendinput::sender` makes.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",                # sender (ERROR_ACCESS_DENIED)
+    "Win32_UI_HiDpi",                  # sender (SetProcessDpiAwarenessContext)
+    "Win32_UI_Input_KeyboardAndMouse", # sender (SendInput, INPUT, KEYBDINPUT, MOUSEINPUT)
+    "Win32_UI_WindowsAndMessaging",    # sender (GetSystemMetrics); its test (XBUTTON1, XBUTTON2)
+] }
+
+[dev-dependencies]
+proptest = "1.12.0"

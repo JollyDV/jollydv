@@ -1,0 +1,26 @@
+//! Linux virtual sessions (Xvfb/Xorg-dummy), RandR, PAM
+//!
+//! Every module is `cfg(unix)`: on Windows this crate is an empty library, so
+//! `cargo check --workspace` can pass there.
+// unsafe is allowed in this crate (CONTRIBUTING.md); every unsafe block needs a // SAFETY: comment.
+
+#[cfg(unix)]
+pub mod logind;
+#[cfg(unix)]
+pub mod pam;
+#[cfg(unix)]
+pub use pam::pam_session;
+#[cfg(unix)]
+pub mod session;
+#[cfg(unix)]
+pub mod session_files;
+#[cfg(unix)]
+pub mod spawn;
+#[cfg(unix)]
+pub mod worker;
+#[cfg(unix)]
+pub mod worker_args;
+#[cfg(unix)]
+pub mod worker_client;
+#[cfg(unix)]
+pub mod xorg;

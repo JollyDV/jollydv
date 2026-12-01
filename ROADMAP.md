@@ -1,0 +1,61 @@
+# Roadmap
+
+What the v0.2 series of JollyDV holds, and what may come after it. Nothing here is a promise or a date. What each
+release changed is in the [changelog](CHANGELOG.md), and the rules a change follows are in
+[CONTRIBUTING.md](CONTRIBUTING.md). To suggest something for this page, open an issue.
+
+## Where it stands
+
+`v0.2.0-beta.2` is a pre-release, not yet for production use. Pre-releases are tagged on the `develop` branch.
+`v0.2.0` follows a security review of what it adds: the Windows host's service and agent, WebTransport, sound and the
+clipboard. Its fixes land on `develop`; then `main` starts from the reviewed commit, and `v0.2.0` is tagged there.
+
+## v0.2.0
+
+On a Linux host (Ubuntu 24.04, amd64):
+
+- the `jollydv` package, with a transitional `jdv` package that upgrades an older install;
+- the desktop's sound, played in the browser;
+- WebTransport beside WebSocket, off by default and for testing only until its security review is done;
+- a file-transfer quota per session;
+- sign-ins bound to the account's name and its uid.
+
+On a Windows Server 2025 host, as a preview:
+
+- one browser at a time attached to the machine's console, the logon and lock screens and UAC prompts included;
+- Ctrl+Alt+Del from the page, and lock on leave;
+- text clipboard and file transfer;
+- H.264 only, through OpenH264, tested in Chrome, and unsigned, with published checksums.
+
+## Later in the v0.2 series
+
+- A signed Windows build.
+- Sound kept in step with the picture, and no second sound server installed on a host that uses PipeWire.
+- A text input path for input methods (IME), phones and tablets, with Safari on macOS and iOS.
+- A signed apt repository, for automatic updates.
+- The binaries, paths, service and command renamed `jollydv`, the old names kept for one release (this may wait for
+  v0.3.0). The transitional `jdv` package ships in every v0.2 release and goes in v0.3.0.
+
+## After that, in no fixed order
+
+- **The Windows host beyond the preview:** sound; VP9, so Firefox can show a Windows desktop; WebTransport; resizing
+  the desktop with the browser window; more than one monitor; an MSI package; and domain accounts, tested and
+  supported.
+- **Multiple monitors** on Linux, through the dummy display driver.
+- **Several desktops per Linux user** (multi-session), and capture of the physical console.
+- **WebTransport by default**, and a native desktop client built on QUIC.
+- **Image clipboard** and **microphone** on Linux.
+- **A broker or gateway**, and **OIDC** sign-in.
+- **A built-in ACME client**, so the certificate renews itself.
+- **A test run on Windows Server 2022.**
+
+## Bigger changes under consideration
+
+- **Sessions that outlive `jdvd`:** each session in its own systemd scope with a PAM session opened, and `jdvd`
+  finding its agents again after a restart. Upgrades would stop ending desktops, and directory accounts could work.
+- **A low-privilege network process:** TLS, HTTP and protocol parsing would move out of the process that runs as root on
+  Linux and as SYSTEM on Windows.
+
+## Out of scope for now
+
+Wayland, GPU encoding, USB redirection, smart cards, printing, webcams, gamepads and a macOS host.

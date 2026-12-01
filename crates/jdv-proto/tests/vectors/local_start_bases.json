@@ -1,0 +1,11 @@
+{
+  "cbor_b64": "pmVlcG9jaANlY29kZWNkaDI2NG9tYXhfYml0cmF0ZV9icHMaATEtAGdtYXhfZnBzGB5uZnJhbWVfc2VxX2Jhc2UZEABtdGlsZV9zZXFfYmFzZRkCAA==",
+  "value": {
+    "epoch": 3,
+    "codec": "h264",
+    "max_bitrate_bps": 20000000,
+    "max_fps": 30,
+    "frame_seq_base": 4096,
+    "tile_seq_base": 512
+  }
+}

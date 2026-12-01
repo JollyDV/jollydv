@@ -1,0 +1,325 @@
+# The release workflow. A `v*` tag builds jollydv_<version>_amd64.deb, the transitional jdv_<version>_all.deb and
+# the Windows preview zip, writes SHA256SUMS over the three, and creates a draft GitHub Release with the four files,
+# which a maintainer publishes by hand. The Release's notes are CHANGELOG.md's `## v<version>` section, its relative
+# links made absolute at the built commit; a release fails without that section. A dispatch (dry_run, the default) or
+# a pull request that changes this file or its tag script builds and checksums the same set into the artifact
+# `release-assets` and makes no release.
+# It fails closed: the tag must be v<Cargo.toml's workspace version>, a pre-release's on develop and a final version's
+# on main (.github/scripts/release-tag.sh), and still at the built commit when the draft is made; a release's .deb
+# must carry exactly that version; each of the three assets must be there, once; the packages must be the bytes built.
+# It restores no cache: a release builds cold. No checkout keeps credentials; only the job `release` can write, with
+# GITHUB_TOKEN; it reads no other secret.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/scripts/release-tag.sh"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "build and checksum only, no release (a release also needs a v* tag as the ref)"
+        type: boolean
+        default: true
+
+# A tag's run is never cancelled; a pull request's newer commit cancels its older run.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  JDV_SHA: ${{ github.sha }} # jdvd's build.rs records it for /source
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      deb_version: ${{ steps.v.outputs.deb_version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      label: ${{ steps.v.outputs.label }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - name: Run actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # origin/develop and origin/main, for the tag's branch check
+          persist-credentials: false
+      # .github/scripts/release-tag.sh: the version's form and, on a tag, v<version> on its branch: a pre-release's
+      # commit on develop, a final version's on main. publish is true only on a v* tag: pushed, or dispatched with
+      # dry_run off. label is the zip's version.
+      - name: Version and tag
+        id: v
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: .github/scripts/release-tag.sh
+      # The notes: CHANGELOG.md from the heading `## v<version>` (alone or followed by a space) to the next `## `.
+      # Missing or empty is an error on a release and a warning otherwise, so a dry run after a version bump passes.
+      - name: Release notes
+        env:
+          PUBLISH: ${{ steps.v.outputs.publish }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p notes
+          awk -v h="## v$VERSION" '
+            !f && index($0, h) == 1 && (length($0) == length(h) || substr($0, length(h) + 1, 1) == " ") { f = 1; next }
+            f && /^## / { exit }
+            f { print }' CHANGELOG.md >notes/section.md
+          if ! grep -q '[^[:space:]]' notes/section.md; then
+            [ "$PUBLISH" = true ] && { echo "::error::CHANGELOG.md has no '## v$VERSION' section"; exit 1; }
+            echo "::warning::CHANGELOG.md has no '## v$VERSION' section; a release would fail"
+            echo "(no notes)" >notes/section.md
+          fi
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
+          # A relative link, with or without an anchor or a leading `/`, becomes absolute; `#anchor` and URLs stay.
+          { sed -E "s#\]\(/?([^):#/][^):]*)\)#](${base}/\1)#g" notes/section.md
+            printf '\nBuilt by CI from commit %s. SHA256SUMS gives each file'"'"'s SHA-256.\n' "$GITHUB_SHA"
+          } >notes/notes.md
+          cat notes/notes.md
+      - name: Run actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: notes/notes.md
+          if-no-files-found: error
+
+  # jdvd, jdv-agent and jdv-setup for x86_64-pc-windows-msvc with the static C runtime, as windows.yml's
+  # msvc job builds them. The Windows build has no libvpx (VP9 is cfg(not(windows))), so it has no libvpx step.
+  windows:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - name: Run actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run dtolnay/rust-toolchain@1.99.1
+        uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1 branch
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: cargo build --release (x86_64-pc-windows-msvc)
+        shell: bash
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p jdvd -p jdv-agent -p jdv-platform-win-setup
+      # windows.yml's import check over the three shipped binaries: none imports a C-runtime DLL, nor `sas.dll`.
+      - name: Import check (no C-runtime DLL, no sas.dll)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe not found on the image' }
+          $bad = 0
+          foreach ($n in 'jdvd', 'jdv-agent', 'jdv-setup') {
+            $out = & $dumpbin /nologo /imports "target\x86_64-pc-windows-msvc\release\$n.exe"
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $n.exe" }
+            $dlls = @($out | Select-String -Pattern '^\s+(\S+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if ($dlls.Count -eq 0) { throw "no imports read from $n.exe" }
+            "${n}.exe: $($dlls -join ' ')"
+            foreach ($d in $dlls) {
+              if ($d -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)') { "::error::$n.exe imports $d"; $bad++ }
+              if ($d -match '^sas\.dll$') { "::error::$n.exe imports $d"; $bad++ } # -match ignores case
+            }
+          }
+          if ($bad -gt 0) { exit 1 }
+      - name: Run actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-win-bin
+          path: |
+            target/x86_64-pc-windows-msvc/release/jdvd.exe
+            target/x86_64-pc-windows-msvc/release/jdv-agent.exe
+            target/x86_64-pc-windows-msvc/release/jdv-setup.exe
+          retention-days: 7
+          if-no-files-found: error
+
+  # package.yml's steps build and test the two packages; then the zip from the Windows binaries.
+  linux:
+    needs: [version, windows]
+    runs-on: ubuntu-24.04 # the package depends on 24.04's libraries
+    timeout-minutes: 75
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      WANT_DEB: ${{ needs.version.outputs.deb_version }}
+      LABEL: ${{ needs.version.outputs.label }}
+      PUBLISH: ${{ needs.version.outputs.publish }}
+    steps:
+      - name: Run actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # no build step can read GITHUB_TOKEN
+      # A repository whose history starts after v0.1.0 has no such tag: the upgrade test is then skipped, and says
+      # so. Once it has releases of its own, the test can upgrade from the newest earlier one instead. The token only
+      # reads the tag list here and checks out the tag. Both steps run before any install or build step, so nothing a
+      # build puts on PATH (a `gh` or `git` shim, say) can see the token; the checkouts keep none.
+      - name: Look for the v0.1.0 tag
+        id: old
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v0.1.0" \
+            --jq '[.[] | select(.ref == "refs/tags/v0.1.0")] | length')
+          if [ "$n" = 1 ]; then echo "present=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          [ "$n" = 0 ] || { echo "::error::cannot read the tag list"; exit 1; }
+          echo "::notice::no tag v0.1.0 in this repository: the upgrade test is skipped"
+          echo "present=false" >> "$GITHUB_OUTPUT"
+      - name: Run actions/checkout@v7 (v0.1.0)
+        if: steps.old.outputs.present == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/v0.1.0  # the tag, never a branch of the same name
+          path: old-src
+          persist-credentials: false
+      - name: Build dependencies (as ci.yml) and lintian
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libvpx-dev libclang-dev pkg-config lintian libpulse-dev cmake
+      - name: Run dtolnay/rust-toolchain@1.99.1
+        uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1 branch
+      - name: Run actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+          token: "" # not the job token: its post step runs after the build, which can put anything on PATH
+      # A release uses build-deb.sh's release mode: the version is exactly Cargo.toml's, with no ~git suffix.
+      - name: Build the .deb
+        run: |
+          rel=()
+          if [ "$PUBLISH" = true ]; then rel=(--release "$VERSION"); fi
+          crates/jdv-platform-linux/deb/build-deb.sh --src . --sha "$GITHUB_SHA" "${rel[@]}" --out out
+      - name: Build the transitional .deb
+        run: crates/jdv-platform-linux/deb/build-transitional-deb.sh --from out/jollydv_*.deb --out trans
+      # The two packages' hashes as built, printed and kept; SHA256SUMS re-checks them after the privileged
+      # install and upgrade containers have run.
+      - name: Record the packages' hashes
+        run: sha256sum out/*.deb trans/*.deb | tee "$RUNNER_TEMP/packages.sha256"
+      - name: Lint the .deb
+        run: crates/jdv-platform-linux/deb/lint-deb.sh out/*.deb
+      - name: Lint the transitional .deb
+        run: crates/jdv-platform-linux/deb/lint-deb.sh trans/*.deb
+      - name: Container install test
+        run: crates/jdv-platform-linux/deb/run-install-test.sh out/*.deb
+      # v0.1.0's packaging around this build's binaries, as package.yml's: 0.0.0~git..., below Breaks' bound.
+      - name: Build the v0.1.0 jdv package
+        if: steps.old.outputs.present == 'true'
+        run: |
+          python3 -I crates/jdv-platform-linux/deb/notices.py . "$RUNNER_TEMP/notices.txt"
+          old-src/crates/jdv-platform-linux/deb/build-deb.sh --bin-dir target/release --web-dir web/dist \
+            --notices "$RUNNER_TEMP/notices.txt" --sha "$(git -C old-src rev-parse HEAD)" --out old-out
+      - name: Container upgrade test
+        if: steps.old.outputs.present == 'true'
+        run: crates/jdv-platform-linux/deb/run-upgrade-test.sh old-out/*.deb out/*.deb trans/*.deb
+      # A release's package is exactly the Debian form of <version> (--release; a pre-release's `-` is `~`); a dry run's
+      # is build-deb.sh's <that>~git<time>.<sha>.
+      - name: The package version
+        run: |
+          got=$(dpkg-deb -f out/jollydv_*_amd64.deb Version)
+          if [ "$got" != "$WANT_DEB" ]; then
+            [ "$PUBLISH" != true ] && [[ $got =~ ^${WANT_DEB//./\\.}~git[0-9]{14}\.[0-9a-f]{7}$ ]] ||
+              { echo "::error::the package's version is $got, not $WANT_DEB"; exit 1; }
+            echo "::warning::dry run: the package's version is $got; a release needs exactly $WANT_DEB"
+          fi
+          echo "DEB_VERSION=$got" >>"$GITHUB_ENV"
+      - name: Run actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-win-bin
+          path: win-bin
+      # The zip: its notices, the licences, the display driver and the binaries. web/dist and web/node_modules
+      # (notices.py reads it) are build-deb.sh's.
+      - name: Build the Windows zip
+        run: |
+          set -euo pipefail
+          w=$RUNNER_TEMP/win
+          mkdir -p "$w/licenses" "$w/vdd" "$w/dl" zip
+          python3 -I crates/jdv-platform-linux/deb/notices.py --target x86_64-pc-windows-msvc --package jdvd \
+            --package jdv-agent --package jdv-platform-win-setup . "$w/notices.txt"
+          cp crates/jdv-platform-linux/deb/openh264-BINARY_LICENSE.txt "$w/licenses/" # Cisco's text, from the tree
+          # The driver's release zip, checked against src/vdd.rs's pin, then SignedDrivers/x86/VDD's four files.
+          rs=crates/jdv-platform-win-setup/src/vdd.rs
+          rel=$(sed -n 's/^pub const RELEASE: &str = "\([0-9.]*\)";$/\1/p' "$rs")
+          pin=$(awk '/^pub const UPSTREAM_ZIP_SHA256/ { getline; gsub(/[ ";]/, ""); print; exit }' "$rs")
+          [[ $rel =~ ^[0-9.]+$ && $pin =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no release or pin in $rs"; exit 1; }
+          name=VDD.Control.$rel.zip
+          curl -sSfL --retry 3 -o "$w/dl/$name" \
+            "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/$rel/$name"
+          echo "$pin  $w/dl/$name" | sha256sum -c -
+          unzip -q -j "$w/dl/$name" 'SignedDrivers/x86/VDD/*' -d "$w/vdd"
+          python3 -I crates/jdv-platform-win-setup/package/make-zip.py --bin-dir win-bin --web-dir web/dist \
+            --notices "$w/notices.txt" --licenses "$w/licenses" --vdd-dir "$w/vdd" --version "$LABEL" \
+            --sha "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --out zip
+      # Exactly the three assets, by name, and SHA256SUMS over them.
+      - name: SHA256SUMS
+        run: |
+          set -euo pipefail
+          one() { [ "$(find "$1" -maxdepth 1 -type f -name "$2" | wc -l)" = 1 ] &&
+            [ "$(find "$1" -maxdepth 1 -type f | wc -l)" = 1 ] || { echo "::error::$1 does not hold exactly $2"; exit 1; }; }
+          one out "jollydv_${DEB_VERSION}_amd64.deb"
+          one trans "jdv_${DEB_VERSION}_all.deb"
+          one zip "jollydv_${LABEL}_windows-x64-preview.zip"
+          sha256sum -c "$RUNNER_TEMP/packages.sha256" # the packages are still the bytes built
+          # GitHub rewrites a `~` in an asset's name, so the packages are copied under tilde-free names (the Debian
+          # `~` as `-`: jollydv_0.2.0-beta.1_amd64.deb); SHA256SUMS lists those names.
+          crates/jdv-platform-linux/deb/release-assets.sh out trans zip assets
+      - name: Run actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: assets/
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0 # packages and a zip
+
+  # The draft Release, on a v* tag only. A maintainer reads it and publishes it.
+  release:
+    needs: [version, linux]
+    if: github.ref_type == 'tag' && needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Run actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: assets
+      - name: Run actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: notes
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          # A pre-release version (N.N.N-beta.N, N.N.N-rc.N) is a GitHub pre-release.
+          pre=()
+          if [ "$PRERELEASE" = true ]; then pre=(--prerelease); fi
+          # The tag still names the commit this run built.
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$GITHUB_REF_NAME" --jq .sha)
+          [ "$tagged" = "$GITHUB_SHA" ] || { echo "::error::tag $GITHUB_REF_NAME is at $tagged, not $GITHUB_SHA"; exit 1; }
+          cd assets
+          [ "$(find . -type f | wc -l)" = 4 ] && [ "$(wc -l <SHA256SUMS)" = 3 ] ||
+            { echo "::error::the artifact is not three assets and SHA256SUMS"; exit 1; }
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "JollyDV $VERSION" "${pre[@]}" \
+            --notes-file ../notes/notes.md \
+            SHA256SUMS ./*.deb ./*.zip
+          # The draft holds exactly SHA256SUMS and the files it lists, under the same names.
+          want=$( (cut -d' ' -f3- SHA256SUMS; echo SHA256SUMS) | sort)
+          got=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort)
+          [ "$want" = "$got" ] || { echo "::error::the draft's assets are not SHA256SUMS' names:"; echo "$got"; exit 1; }

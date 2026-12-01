@@ -1,0 +1,23 @@
+[Unit]
+Documentation=https://github.com/JollyDV/jollydv
+Description=JollyDV server
+After=network.target
+
+[Service]
+Type=exec
+EnvironmentFile=-/etc/default/jdvd
+ExecStartPre=/usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/jdv.conf
+ExecStart=/usr/lib/jdv/jdvd --web-dir /usr/share/jdv/web --agent-path /usr/lib/jdv/jdv-agent $JDVD_OPTS
+Delegate=yes
+RuntimeDirectory=jdv
+RuntimeDirectoryMode=0755
+StateDirectory=jdv
+StateDirectoryMode=0755
+Restart=on-failure
+RestartSec=2
+RestartPreventExitStatus=2
+# No ProtectSystem, ProtectHome, PrivateTmp, NoNewPrivileges or LimitCORE: the desktop sessions run in this
+# unit's cgroup and would inherit them.
+
+[Install]
+WantedBy=multi-user.target

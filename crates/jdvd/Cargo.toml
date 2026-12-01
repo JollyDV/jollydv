@@ -1,0 +1,54 @@
+[package]
+name = "jdvd"
+description = "Daemon: listeners, auth, sessions, CLI socket, web bundle, /source"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The spine spike (`jdvd --spike`), for development runs only: release builds leave it out.
+spike = []
+
+[dependencies]
+data-encoding = "2"
+futures-util = "0.3"
+getrandom = "0.4"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+log = "0.4"
+hyper-util = { version = "0.1", features = ["tokio"] }
+# The supervisor's machines on every target; on Windows the service seam and the console query.
+jdv-platform-win = { path = "../jdv-platform-win" }
+jdv-proto = { version = "0.2.0-beta.2", path = "../jdv-proto" }
+jdv-transport = { path = "../jdv-transport" } # jdvd only: the agent never holds the network or TLS (ADR-001 §2)
+rcgen = "0.14"
+sha2 = "0.10"
+subtle = "2"
+time = "0.3" # the pinned certificate's validity
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "sync", "time", "process", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = "0.30"
+wtransport = { version = "0.7", features = ["self-signed"] } # the WebTransport listener
+zeroize = "1"
+
+# Unix only: a Windows build has no Linux platform.
+[target.'cfg(unix)'.dependencies]
+jdv-platform-linux = { path = "../jdv-platform-linux" } # PAM for /login
+rustix = { version = "1", default-features = false, features = ["std", "process", "time", "event"] }
+
+[target.'cfg(windows)'.dependencies]
+socket2 = "0.6.5" # the listener's socket, made before its bind
+jdv-platform-win-setup = { path = "../jdv-platform-win-setup" } # the installer's service name, for the SAS marker
+
+[dev-dependencies]
+socket2 = { version = "0.6.5", features = ["all"] } # tests read back an accepted socket's options
+tokio = { version = "1", features = ["test-util"] }
+x509-parser = "0.18" # tests read the pinned certificate back
+jdv-platform-win-setup = { path = "../jdv-platform-win-setup" } # a test holds the SAS marker's name to the service's

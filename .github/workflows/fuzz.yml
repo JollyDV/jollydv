@@ -1,0 +1,39 @@
+name: fuzz
+# Fuzz smoke run: every cargo-fuzz target in crates/jdv-proto/fuzz for 20 s each, from a seed corpus built from the
+# golden vectors. Runs only when jdv-proto changes.
+on:
+  pull_request:
+    paths: ["crates/jdv-proto/**"]
+  push:
+    branches: [develop, main]
+    paths: ["crates/jdv-proto/**"]
+  workflow_dispatch:
+concurrency:
+  group: fuzz-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # cargo-fuzz needs nightly (sanitizer flags). Pinned; bump in a reviewed PR.
+      - uses: dtolnay/rust-toolchain@master
+        if: hashFiles('crates/jdv-proto/fuzz/smoke.sh') != ''
+        with:
+          toolchain: nightly-2026-10-29
+      # The cargo-fuzz build takes minutes; cache the binary per version.
+      - uses: actions/cache@v4
+        if: hashFiles('crates/jdv-proto/fuzz/smoke.sh') != ''
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.2-${{ runner.os }}
+      - name: cargo-fuzz
+        if: hashFiles('crates/jdv-proto/fuzz/smoke.sh') != ''
+        run: command -v cargo-fuzz || cargo install cargo-fuzz --locked --version 0.13.2
+      - name: fuzz smoke (20 s per target)
+        if: hashFiles('crates/jdv-proto/fuzz/smoke.sh') != ''
+        run: crates/jdv-proto/fuzz/smoke.sh 20

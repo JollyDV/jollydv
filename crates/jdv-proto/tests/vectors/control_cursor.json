@@ -1,0 +1,15 @@
+{
+  "cbor_b64": "pWF3AWFoAWVob3RfeABlaG90X3kAZHJnYmFE/wAAgA==",
+  "value": {
+    "h": 1,
+    "hot_x": 0,
+    "hot_y": 0,
+    "rgba": [
+      255,
+      0,
+      0,
+      128
+    ],
+    "w": 1
+  }
+}

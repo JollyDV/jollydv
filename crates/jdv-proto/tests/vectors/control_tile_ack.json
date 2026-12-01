@@ -1,0 +1,7 @@
+{
+  "cbor_b64": "omh0aWxlX3NlcQRqZGVjb2RlZF91cxkE0g==",
+  "value": {
+    "decoded_us": 1234,
+    "tile_seq": 4
+  }
+}

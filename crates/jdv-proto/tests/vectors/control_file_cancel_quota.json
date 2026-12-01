@@ -1,0 +1,8 @@
+{
+  "cbor_b64": "o2JpZANmcmVhc29uZXF1b3RhZ3JldHJ5X3MZAvI=",
+  "value": {
+    "id": 3,
+    "reason": "quota",
+    "retry_s": 754
+  }
+}

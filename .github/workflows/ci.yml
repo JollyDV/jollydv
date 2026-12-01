@@ -1,0 +1,361 @@
+name: ci
+# Build/test/lint gate. Required status check `ci` on main: the diff-size gate and its cases, shell, JSON, the cases of
+# the area map, the release tag and the promotion, the Rust workspace (fmt, clippy -D warnings, test, cargo-deny), the
+# web client (build, npm audit, unit tests) and the behaviour (tests/behaviour) unit tests.
+# Each suite runs only when the change reaches its area (`areas` below, from .github/ci-areas), and the nightly run at
+# 02:41 UTC runs every area. The job always runs and reports.
+on:
+  push:
+    branches: [develop, main] # PR branches are covered by pull_request: one run per commit, not two
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 2 * * *" # the nightly full run on main, every area
+# A new commit on a PR cancels that PR's older run: only the head commit's runs count.
+# Each branch's push runs queue in one group, never cancelled while they run: one runs, one waits, and a newer push
+# replaces the waiting one (which reads `cancelled`; a reader of the branch's runs walks past it to a finished run).
+# A nightly or manual run has a group of its own, so it never replaces a push run or is replaced by one.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && format('push-{0}', github.ref_name)) || format('{0}-{1}', github.event_name, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+# The suites run as parallel jobs, each only for its area, and the job `ci`, the required check, passes only when
+# `changes` and `checks` passed and every area job passed or was skipped because the map didn't select it (a failed,
+# cancelled or wrongly skipped job fails it). Every action is pinned by commit SHA, its version in a comment; a pinned
+# `uses:` step keeps its old display name through `name:`.
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-slim # the 1-core runner; it has bash, git, gh and jq
+    timeout-minutes: 10
+    permissions: # this job only
+      contents: read
+      actions: read # the green-base and nightly lookups, with the job's own token
+      pull-requests: read # pass reuse reads the merged PR's base and timeline
+    outputs:
+      rust: ${{ steps.areas.outputs.rust }}
+      web: ${{ steps.areas.outputs.web }}
+      behaviour: ${{ steps.areas.outputs.behaviour }}
+    steps:
+      - name: Run actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the change is diffed against its base
+      # The areas the change reaches, from .github/ci-areas (read by .github/scripts/changes.sh). A PR diffs against
+      # its merge base; a main push against the newest commit whose ci run passed. A nightly or manual run, a red
+      # nightly, any .github/, toolchain or lock-file change, an unmatched path, an empty diff and any error select
+      # every area. Each heavy step below runs only for its `[<area>] ` and carries that prefix; the always-run steps
+      # carry none. Never workflow-level paths: the job must run and report for every commit.
+      - name: areas
+        id: areas
+        env: # through the environment, never interpolated into the script
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/changes.sh select
+      # The tree this run tests, by name, so that the main push of the same tree can reuse this run's pass. It is
+      # HEAD's tree after the checkout (for a PR, GitHub's test merge commit); no step before the area steps moves
+      # HEAD, so it is the tree they test.
+      - name: tested tree ${{ steps.areas.outputs.tree }}
+        run: "true"
+      # A main push of a merge whose tree a green PR run already tested skips its area steps (every area output is
+      # false); this step says which run it reused, and is how a coverage reader tells a reused run.
+      - name: "reused: the PR run's pass"
+        if: steps.areas.outputs.reuse == 'true'
+        env:
+          RUN: ${{ steps.areas.outputs.reuse_run }}
+        run: echo "reused the pass of ci run $RUN, which tested this tree"
+  # The always-run checks, beside the area jobs
+  checks:
+    name: checks
+    runs-on: ubuntu-24.04 # pinned: ubuntu-latest moves to 26.04 in Nov 2026
+    timeout-minutes: 20
+    permissions: # this job only
+      contents: read
+      pull-requests: read # the diff-size step's stack-size.sh reads the PR and its layers through the API
+    steps:
+      - name: Run actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the diff-size gate compares the PR with its base
+      # A diff is at most 400 lines (CONTRIBUTING.md). A mechanical floor, not the rule: the review still judges a
+      # change's size in full. It counts insertions plus deletions against the merge base, leaving out generated lock
+      # files and binary files, and the spec and doc trees and Markdown files (the `:(exclude)` lines below), whose
+      # size the reviewer judges. PRs only; pushes skip it.
+      # One-off: the six files the verbatim vendored import added under third_party/vpx-encode/ are not counted; every
+      # later modification to them is (the second git diff below), as is any new file there, and docs/THIRD_PARTY.md
+      # records it. One-off: the same for the 32 files the verbatim openh264 0.9.9 import added under
+      # third_party/openh264/.
+      # One-off: the replacement of LICENSE by the verbatim Apache-2.0 text is not counted; it is left out only while
+      # LICENSE's SHA-256 is that text's, so any other content is.
+      # Reviewed PR stacks: a PR whose body has `Stack: #A #B` (its lower layers, lowest first), from any branch of
+      # this repository, passes when each layer's own diff and the top's are at most 400 and each layer merges cleanly
+      # onto the base (.github/scripts/stack-size.sh, which reads the PR through the API: `pull-requests: read`).
+      # `counted` is the rule above over any git diff range; the script's test (`stack-size.sh test`, below) reads it
+      # from this step, between `counted() {` and its `}`.
+      - name: diff size (at most 400 lines)
+        if: github.event_name == 'pull_request'
+        shell: bash # -eo pipefail: a failed git diff fails the step, never counts as 0 lines
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          counted() {
+          local apache=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 n m # the Apache-2.0 text
+          local -a lic=()
+          if [[ -f LICENSE && $(sha256sum LICENSE | cut -d' ' -f1) == "$apache" ]]; then lic=(':(exclude,literal)LICENSE'); fi
+          n=$(set -o pipefail; git diff --numstat "$@" -- . "${lic[@]}" \
+                ':(exclude)Cargo.lock' ':(exclude)**/Cargo.lock' ':(exclude)**/package-lock.json' \
+                ':(exclude)spec/**' ':(exclude)docs/**' ':(exclude)*.md' \
+                ':(exclude,literal)third_party/vpx-encode/Cargo.toml' \
+                ':(exclude,literal)third_party/vpx-encode/Cargo.toml.orig' \
+                ':(exclude,literal)third_party/vpx-encode/src/lib.rs' \
+                ':(exclude,literal)third_party/vpx-encode/README.md' \
+                ':(exclude,literal)third_party/vpx-encode/CHANGELOG.md' \
+                ':(exclude,literal)third_party/vpx-encode/LICENSE' \
+                ':(exclude,literal)third_party/openh264/Cargo.lock' \
+                ':(exclude,literal)third_party/openh264/Cargo.toml' \
+                ':(exclude,literal)third_party/openh264/Cargo.toml.orig' \
+                ':(exclude,literal)third_party/openh264/LICENSE' \
+                ':(exclude,literal)third_party/openh264/README.md' \
+                ':(exclude,literal)third_party/openh264/benches/decode.rs' \
+                ':(exclude,literal)third_party/openh264/benches/encode.rs' \
+                ':(exclude,literal)third_party/openh264/benches/rgb2yuv.rs' \
+                ':(exclude,literal)third_party/openh264/benches/yuv2rgb.rs' \
+                ':(exclude,literal)third_party/openh264/examples/basic.rs' \
+                ':(exclude,literal)third_party/openh264/examples/mp4/main.rs' \
+                ':(exclude,literal)third_party/openh264/examples/mp4/mp4_bitstream_converter.rs' \
+                ':(exclude,literal)third_party/openh264/src/decoder.rs' \
+                ':(exclude,literal)third_party/openh264/src/encoder.rs' \
+                ':(exclude,literal)third_party/openh264/src/error.rs' \
+                ':(exclude,literal)third_party/openh264/src/formats/arch/mod.rs' \
+                ':(exclude,literal)third_party/openh264/src/formats/arch/scalar.rs' \
+                ':(exclude,literal)third_party/openh264/src/formats/arch/wide.rs' \
+                ':(exclude,literal)third_party/openh264/src/formats/arch/x86_64_avx2.rs' \
+                ':(exclude,literal)third_party/openh264/src/formats/mod.rs' \
+                ':(exclude,literal)third_party/openh264/src/formats/rgb.rs' \
+                ':(exclude,literal)third_party/openh264/src/formats/rgb2yuv.rs' \
+                ':(exclude,literal)third_party/openh264/src/formats/yuv.rs' \
+                ':(exclude,literal)third_party/openh264/src/formats/yuv2rgb.rs' \
+                ':(exclude,literal)third_party/openh264/src/lib.rs' \
+                ':(exclude,literal)third_party/openh264/src/time.rs' \
+                ':(exclude,literal)third_party/openh264/src/utils.rs' \
+                ':(exclude,literal)third_party/openh264/tests/decode.rs' \
+                ':(exclude,literal)third_party/openh264/tests/encode.rs' \
+                ':(exclude,literal)third_party/openh264/tests/formats.rs' \
+                ':(exclude,literal)third_party/openh264/tests/traits.rs' \
+                ':(exclude,literal)third_party/openh264/tests/utils.rs' \
+              | awk '$1 != "-" { s += $1 + $2 } END { print s + 0 }') || return 1
+          # one-off import: the six files the vendored vpx-encode import added aren't counted when added; any later
+          # change to them is (new files in that directory are always counted by the first diff)
+          m=$(set -o pipefail; git diff --numstat --diff-filter=a "$@" -- \
+                ':(literal)third_party/vpx-encode/Cargo.toml' \
+                ':(literal)third_party/vpx-encode/Cargo.toml.orig' \
+                ':(literal)third_party/vpx-encode/src/lib.rs' \
+                ':(literal)third_party/vpx-encode/README.md' \
+                ':(literal)third_party/vpx-encode/CHANGELOG.md' \
+                ':(literal)third_party/vpx-encode/LICENSE' \
+                ':(literal)third_party/openh264/Cargo.lock' \
+                ':(literal)third_party/openh264/Cargo.toml' \
+                ':(literal)third_party/openh264/Cargo.toml.orig' \
+                ':(literal)third_party/openh264/LICENSE' \
+                ':(literal)third_party/openh264/README.md' \
+                ':(literal)third_party/openh264/benches/decode.rs' \
+                ':(literal)third_party/openh264/benches/encode.rs' \
+                ':(literal)third_party/openh264/benches/rgb2yuv.rs' \
+                ':(literal)third_party/openh264/benches/yuv2rgb.rs' \
+                ':(literal)third_party/openh264/examples/basic.rs' \
+                ':(literal)third_party/openh264/examples/mp4/main.rs' \
+                ':(literal)third_party/openh264/examples/mp4/mp4_bitstream_converter.rs' \
+                ':(literal)third_party/openh264/src/decoder.rs' \
+                ':(literal)third_party/openh264/src/encoder.rs' \
+                ':(literal)third_party/openh264/src/error.rs' \
+                ':(literal)third_party/openh264/src/formats/arch/mod.rs' \
+                ':(literal)third_party/openh264/src/formats/arch/scalar.rs' \
+                ':(literal)third_party/openh264/src/formats/arch/wide.rs' \
+                ':(literal)third_party/openh264/src/formats/arch/x86_64_avx2.rs' \
+                ':(literal)third_party/openh264/src/formats/mod.rs' \
+                ':(literal)third_party/openh264/src/formats/rgb.rs' \
+                ':(literal)third_party/openh264/src/formats/rgb2yuv.rs' \
+                ':(literal)third_party/openh264/src/formats/yuv.rs' \
+                ':(literal)third_party/openh264/src/formats/yuv2rgb.rs' \
+                ':(literal)third_party/openh264/src/lib.rs' \
+                ':(literal)third_party/openh264/src/time.rs' \
+                ':(literal)third_party/openh264/src/utils.rs' \
+                ':(literal)third_party/openh264/tests/decode.rs' \
+                ':(literal)third_party/openh264/tests/encode.rs' \
+                ':(literal)third_party/openh264/tests/formats.rs' \
+                ':(literal)third_party/openh264/tests/traits.rs' \
+                ':(literal)third_party/openh264/tests/utils.rs' \
+              | awk '$1 != "-" { s += $1 + $2 } END { print s + 0 }') || return 1
+          echo $((n + m))
+          }
+          export -f counted
+          .github/scripts/stack-size.sh
+      - name: shellcheck
+        run: git ls-files -z '*.sh' | xargs -0 -r shellcheck -S warning
+      - name: JSON is valid
+        run: git ls-files -z '*.json' | xargs -0 -r -n1 jq -e . > /dev/null
+      # The identifier scan of every file (.github/scripts/identifiers.sh): clean, or each hit listed with its reason in
+      # .github/scan-allowed; a finding or an error fails the step. The script and its list are the public
+      # repository's, so it runs there, and a fork's own runs skip it.
+      - name: identifiers
+        if: github.repository == 'JollyDV/jollydv'
+        run: .github/scripts/identifiers.sh
+      # The area map's reader against its cases (.github/ci-areas.cases).
+      - name: area map cases
+        run: .github/scripts/changes.sh test
+      - name: diff-size cases (reviewed PR stacks)
+        run: .github/scripts/stack-size.sh test
+      # release.yml's tag check: a pre-release's tag on develop, a final version's on main, each v<workspace version>.
+      - name: release tag cases
+        run: .github/scripts/release-tag.sh test
+      # promotion.yml's check: a PR to main comes from this repository's develop.
+      - name: promotion cases
+        run: .github/scripts/promotion.sh test
+  # --- Rust workspace (build, test, clippy -D warnings, cargo-deny) ---
+  rust:
+    name: rust
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45 # 2.5x the longest recent main run (18 min, over 20 runs)
+    env:
+      CARGO_INCREMENTAL: "0" # keeps cached and uncached builds the same (no incremental state)
+    steps:
+      - name: Run actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A pinned toolchain: a new stable's lints must not turn every PR red for a reason no contributor can reproduce.
+      # Bump it by a PR of its own.
+      - name: "[rust] Run dtolnay/rust-toolchain@1.99.1"
+        uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1 branch
+        with:
+          components: clippy, rustfmt
+      # The Rust build cache (registry, git and the dependencies in target/; rust-cache drops the workspace's own
+      # crates before saving, so fmt, clippy and the tests always rebuild and re-lint them). Only a push to main saves;
+      # pull requests restore and never save. Keyed on the toolchain (rustc -vV) and Cargo.lock and the Cargo.toml
+      # files by rust-cache itself, under an ISO-week prefix, so a new week starts cold.
+      - name: "[rust] cache week (ISO)"
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: "[rust] Rust cache (saved from main pushes only)"
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v0-rust-${{ steps.week.outputs.week }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      # jdv-codec links the system libvpx (vpx-encode, ffi-generate runs bindgen); ubuntu-24.04 has neither header nor lib.
+      # xauth: the jdv-agent real-binary test starts Xvfb with a cookie.
+      - name: "[rust] system libvpx"
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libvpx-dev libclang-dev pkg-config xauth libpulse-dev cmake
+      # The OpenH264 tests (jdv-agent's codec probe, jdv-codec's h264 tests) skip without
+      # JDV_OPENH264_LIB. Cisco's prebuilt library, from Cisco's own host (its patent licence requires that), checked
+      # against the SHA-256 pinned in jdvd's capability.rs and the .deb's jdv-openh264.sh. None of the cases needs Xvfb.
+      - name: "[rust] OpenH264 (Cisco's binary, pinned SHA-256)"
+        run: |
+          d="$RUNNER_TEMP/openh264"
+          mkdir -p "$d"
+          curl -fsSL --retry 3 -o "$d/lib.so.bz2" https://ciscobinary.openh264.org/libopenh264-2.6.0-linux64.8.so.bz2
+          bzip2 -d "$d/lib.so.bz2"
+          echo "2f0cde7c6a6abcf5cae76942894ea42897fa677bce4ed6c91a24dd1b041d5f04  $d/lib.so" | sha256sum -c -
+          echo "JDV_OPENH264_LIB=$d/lib.so" >> "$GITHUB_ENV"
+      - name: "[rust] cargo fmt"
+        run: cargo fmt --all --check
+      - name: "[rust] cargo clippy"
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: "[rust] cargo test"
+        run: cargo test --workspace --locked
+      # jdv-agent's tiles-off build (video only, no tiles) is the baseline the tiled build is compared with, so its
+      # tests run here too.
+      - name: "[rust] cargo test (jdv-agent, tiles-off)"
+        run: cargo test -p jdv-agent --features tiles-off --locked
+      # jdvd's spike (`jdvd --spike`) is a development build; release builds leave it out.
+      - name: "[rust] cargo clippy and test (jdvd, spike)"
+        run: cargo clippy -p jdvd --all-targets --features spike --locked -- -D warnings && cargo test -p jdvd --features spike --locked
+      # The Windows cross-check, per crate; the list becomes --workspace once every workspace crate builds there.
+      # mingw-w64 is the C compiler that openh264's and zstd's build scripts need.
+      - name: "[rust] cargo check for Windows (x86_64-pc-windows-gnu)"
+        run: |
+          sudo apt-get install -y -qq gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+          cargo check --locked --target x86_64-pc-windows-gnu -p jdv-proto -p jdv-transport -p jdv-capture \
+            -p jdv-codec -p jdv-input -p jdv-cli -p jdv-platform-linux -p jdv-platform-win -p jdv-win-probe \
+            -p jdv-platform-win-setup -p jdvd -p jdv-agent
+          # Clippy for Windows, test code included, on every crate that is clean today, so Win32 lines are linted as
+          # they merge. jdv-transport, jdv-platform-linux, jdv-agent and jdvd join once their Windows lints are fixed.
+          cargo clippy --locked --target x86_64-pc-windows-gnu -p jdv-platform-win -p jdv-win-probe -p jdv-input \
+            -p jdv-capture -p jdv-proto -p jdv-codec -p jdv-cli -p jdv-platform-win-setup --all-targets -- -D warnings
+      - name: "[rust] cargo deny"
+        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2.1.3
+        with:
+          command: check
+  # --- web client (build and npm audit) and the behaviour unit tests, which need Node too ---
+  web:
+    name: web
+    needs: changes
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.behaviour == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Run actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "[web] Run actions/setup-node@v5"
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+          token: "" # not the job token: its post step runs after the build, which can put anything on PATH
+      - name: "[web] web build and audit"
+        if: needs.changes.outputs.web == 'true'
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          # High and critical dev advisories fail the build, except the ones audit-high.mjs lists with a reason
+          # (picomatch's ReDoS: it has no patched version and reaches us only through vite).
+          npm audit --json > "$RUNNER_TEMP/audit.json" || true
+          node audit-high.mjs "$RUNNER_TEMP/audit.json"
+          npm audit --omit=dev --audit-level=low
+      # --- unit tests ---
+      - name: "[web] web unit tests"
+        if: needs.changes.outputs.web == 'true'
+        working-directory: web
+        run: npm test
+      - name: "[behaviour] behaviour unit tests"
+        if: needs.changes.outputs.behaviour == 'true'
+        working-directory: tests/behaviour
+        run: npm run unit
+  # The required check (the ruleset's context `ci` is this job's name). It fails unless `changes`
+  # and `checks` passed and each area job passed, or was skipped because the map didn't select its area (a reused run
+  # selects none). A failed, cancelled or timed-out job fails it, and so does a job skipped while its area was selected.
+  ci:
+    name: ci
+    needs: [changes, checks, rust, web]
+    if: always()
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: every needed job passed, or the map skipped it
+        env: # through the environment, never interpolated into the script
+          CHANGES: ${{ needs.changes.result }}
+          CHECKS: ${{ needs.checks.result }}
+          RUST: ${{ needs.rust.result }}
+          WEB: ${{ needs.web.result }}
+          SEL_RUST: ${{ needs.changes.outputs.rust == 'true' }}
+          SEL_WEB: ${{ needs.changes.outputs.web == 'true' || needs.changes.outputs.behaviour == 'true' }}
+        run: |
+          fail=0
+          for j in CHANGES CHECKS; do [ "${!j}" = success ] || { echo "::error::${j,,}: ${!j}"; fail=1; }; done
+          for j in RUST WEB; do
+            s=SEL_$j
+            case "${!j}:${!s}" in
+              success:true | skipped:false) echo "${j,,}: ${!j} (selected: ${!s})" ;;
+              *) echo "::error::${j,,}: ${!j} (selected: ${!s})"; fail=1 ;;
+            esac
+          done
+          exit "$fail"

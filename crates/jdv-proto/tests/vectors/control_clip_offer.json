@@ -1,0 +1,10 @@
+{
+  "cbor_b64": "o2JpZAJkbWltZYFqdGV4dC9wbGFpbmRzaXplBQ==",
+  "value": {
+    "id": 2,
+    "mime": [
+      "text/plain"
+    ],
+    "size": 5
+  }
+}

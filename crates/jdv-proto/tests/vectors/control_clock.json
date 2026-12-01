@@ -1,0 +1,9 @@
+{
+  "cbor_b64": "pGNzZXEHZXQxX3VzGgAPQkBldDJfdXMaAA9ENGV0M191cxoAD0SY",
+  "value": {
+    "seq": 7,
+    "t1_us": 1000000,
+    "t2_us": 1000500,
+    "t3_us": 1000600
+  }
+}

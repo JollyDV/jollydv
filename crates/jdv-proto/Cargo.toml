@@ -1,0 +1,29 @@
+[package]
+name = "jdv-proto"
+description = "Wire protocol (versioned), shared by server and tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Fuzz properties for crates/jdv-proto/fuzz.
+fuzzing = ["dep:serde_json"]
+
+[dependencies]
+ciborium = "0.2"
+ciborium-ll = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+sha2 = "0.10"
+zeroize = "1"
+
+[dev-dependencies]
+base64 = "0.22"
+proptest = "1.12.0"
+serde_json = "1"

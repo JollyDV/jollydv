@@ -1,0 +1,22 @@
+{"comment": "StreamFramer vectors. Chunks are fed in order; messages are whole (header and body); error is a FrameError name; taken is the bytes taken in all.",
+ "cases": [
+  {"chunks":["AAMAAQQAAAChYXYAAwADAAwAAAAHBwcHBwcHBwcHBwc="],"dir":"client_to_server","messages":[{"bytes":"AAMAAQQAAAChYXYA","known":true},{"bytes":"AwADAAwAAAAHBwcHBwcHBwcHBwc=","known":true}],"mode":"live","name":"whole","pre_auth":false},
+  {"chunks":["AAMA","AQQAAAChYXYAAwAD","AAwAAAAHBwcHBwcHBwcHBwc="],"dir":"client_to_server","messages":[{"bytes":"AAMAAQQAAAChYXYA","known":true},{"bytes":"AwADAAwAAAAHBwcHBwcHBwcHBwc=","known":true}],"mode":"live","name":"split_in_header_and_body","pre_auth":false},
+  {"chunks":["AwADAAwAAAAHBwcHBwcHBwcHBwcAAwABBAAAAKFhdgAB8AEAAAAAAALwAgAAAAAAAwADAAwAAAAHBwcHBwcHBwcHBwc="],"dir":"client_to_server","messages":[{"bytes":"AwADAAwAAAAHBwcHBwcHBwcHBwc=","known":true},{"bytes":"AAMAAQQAAAChYXYA","known":true},{"bytes":"AfABAAAAAAA=","known":false},{"bytes":"AvACAAAAAAA=","known":false},{"bytes":"AwADAAwAAAAHBwcHBwcHBwcHBwc=","known":true}],"mode":"live","name":"live_mixes_channels_0_to_3","pre_auth":false},
+  {"chunks":["AAYAAQEAAACgAQABABQAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQIAAgAJAAAAAgICAgICAgICAAYAAQEAAACg"],"dir":"server_to_client","messages":[{"bytes":"AAYAAQEAAACg","known":true},{"bytes":"AQABABQAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQ==","known":true},{"bytes":"AgACAAkAAAACAgICAgICAgI=","known":true},{"bytes":"AAYAAQEAAACg","known":true}],"mode":"live","name":"live_server_to_client","pre_auth":false},
+  {"chunks":["BAAEAQEAAACg"],"dir":"client_to_server","error":"BadChannel","messages":[],"mode":"live","name":"live_refuses_4","pre_auth":false},
+  {"chunks":["BQAFAQEAAACg"],"dir":"server_to_client","error":"BadChannel","messages":[],"mode":"live","name":"live_refuses_5","pre_auth":false},
+  {"chunks":["EACAAAAAAAA="],"dir":"client_to_server","error":"BadChannel","messages":[],"mode":"live","name":"live_refuses_16","pre_auth":false},
+  {"chunks":["BAAEAQEAAACgBAIEAQUAAAChYWRBeA=="],"dir":"client_to_server","messages":[{"bytes":"BAAEAQEAAACg","known":true},{"bytes":"BAIEAQUAAAChYWRBeA==","known":true}],"mode":"bulk","name":"bulk_binds_to_4","pre_auth":false},
+  {"chunks":["BQAFAQEAAACgBQAFAQEAAACg"],"dir":"server_to_client","messages":[{"bytes":"BQAFAQEAAACg","known":true},{"bytes":"BQAFAQEAAACg","known":true}],"mode":"bulk","name":"bulk_binds_to_5","pre_auth":false},
+  {"chunks":["BAAEAQEAAACgBQAFAQEAAACg"],"dir":"client_to_server","error":"BadChannel","messages":[{"bytes":"BAAEAQEAAACg","known":true}],"mode":"bulk","name":"bulk_refuses_a_second_channel","pre_auth":false},
+  {"chunks":["AAYAAQEAAACg"],"dir":"server_to_client","error":"BadChannel","messages":[],"mode":"bulk","name":"bulk_refuses_a_first_channel_0","pre_auth":false},
+  {"chunks":["AAMAAQEQAAA="],"dir":"client_to_server","error":"TooLarge","messages":[],"mode":"live","name":"oversize_refused_at_header","pre_auth":false},
+  {"chunks":["AQABAAEAgAA="],"dir":"server_to_client","error":"TooLarge","messages":[],"mode":"live","name":"oversize_video_refused_at_header","pre_auth":false},
+  {"chunks":["AAEAACAAAAAJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQADAAFkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="],"dir":"client_to_server","messages":[{"bytes":"AAEAACAAAAAJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQ==","known":true}],"mode":"live","name":"pre_auth_64","pre_auth":true,"taken":64},
+  {"chunks":["AAMAATkAAAA="],"dir":"client_to_server","error":"TooLarge","messages":[],"mode":"live","name":"pre_auth_length_57","pre_auth":true},
+  {"chunks":["APAAAAMAAABhYmMDAAMADAAAAAcHBwcHBwcHBwcHBw=="],"dir":"client_to_server","messages":[{"bytes":"APAAAAMAAABhYmM=","known":false},{"bytes":"AwADAAwAAAAHBwcHBwcHBwcHBwc=","known":true}],"mode":"live","name":"unknown_type","pre_auth":false},
+  {"chunks":["BwAGABMAAAABAAAAAAAAAAIAAAAAAAAAAQH4"],"dir":"server_to_client","messages":[{"bytes":"BwAGABMAAAABAAAAAAAAAAIAAAAAAAAAAQH4","known":true}],"mode":"live","name":"live_audio_from_server","pre_auth":false},
+  {"chunks":["BwAGABMAAAABAAAAAAAAAAIAAAAAAAAAAQH4"],"dir":"server_to_client","error":"BadChannel","messages":[],"mode":"bulk","name":"bulk_refuses_audio","pre_auth":false},
+  {"chunks":["BwAGABMAAAABAAAAAAAAAAIAAAAAAAAAAQH4"],"dir":"client_to_server","error":"WrongChannelOrDir","messages":[],"mode":"live","name":"live_refuses_client_audio","pre_auth":false}
+]}

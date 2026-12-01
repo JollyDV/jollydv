@@ -1,0 +1,7 @@
+{
+  "cbor_b64": "omJpZAJmcmVhc29uaWNhbmNlbGxlZA==",
+  "value": {
+    "id": 2,
+    "reason": "cancelled"
+  }
+}

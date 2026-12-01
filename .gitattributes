@@ -1,0 +1,5 @@
+# Check every text file out with LF line endings, on Windows too (where Git defaults to CRLF), so the
+# test fixtures and golden files read the same bytes on every host, the hosted Windows runner among them.
+* text=auto eol=lf
+# Vendored code stays byte for byte as upstream ships it.
+third_party/** -text

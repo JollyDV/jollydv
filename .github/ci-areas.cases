@@ -1,0 +1,41 @@
+# `<path> <area>[,<area>...]`: the set .github/ci-areas must give that path alone (order doesn't count, and `all`
+# stands alone). CI's always-run step runs every line through .github/scripts/changes.sh. The map gates ci.yml's
+# rust, web and behaviour suites.
+crates/jdvd/src/main.rs rust
+crates/jdv-platform-linux/README.md docs,rust
+crates/jdv-proto/tests/vectors/header_auth.hex rust,web
+third_party/openh264/src/lib.rs rust
+Cargo.toml rust
+deny.toml rust
+NOTICE rust
+LICENSE rust
+docs/PROVENANCE.md docs,rust
+docs/branding.md docs,rust
+README.md docs,rust
+CONTRIBUTING.md docs,rust
+CHANGELOG.md docs,rust
+docs/INSTALL.md docs,rust
+docs/USER-GUIDE.md docs,rust
+docs/ARCHITECTURE.md docs,rust
+docs/THIRD_PARTY.md docs,rust
+spec/protocol.md docs,rust
+spec/local-channel.md docs,rust
+spec/adr/ADR-001-architecture.md docs,rust
+spec/win32-contract.md docs
+ROADMAP.md docs
+web/src/main.ts behaviour,web
+web/index.html behaviour,web
+tests/behaviour/clipboard.test.ts behaviour
+tests/behaviour/jdv.spec.ts behaviour
+tests/behaviour/selftest-client.sh behaviour
+.github/workflows/ci.yml all
+.github/README.md all
+Cargo.lock all
+package-lock.json all
+web/package-lock.json all
+rust-toolchain.toml all
+third_party/openh264/Cargo.lock all
+"docs/\303\251.md" all
+# paths no line matches: all
+.gitignore all
+AUTHORS all

@@ -1,0 +1,81 @@
+[package]
+name = "jdv-proto-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+jdv-proto = { path = "..", features = ["fuzzing"] }
+
+[[bin]]
+name = "agent_to_jdvd"
+path = "fuzz_targets/agent_to_jdvd.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "client_frame"
+path = "fuzz_targets/client_frame.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "cbor_profile"
+path = "fuzz_targets/cbor_profile.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "control_bodies"
+path = "fuzz_targets/control_bodies.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "binary_bodies"
+path = "fuzz_targets/binary_bodies.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "local_bodies"
+path = "fuzz_targets/local_bodies.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "login_body"
+path = "fuzz_targets/login_body.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "file_name"
+path = "fuzz_targets/file_name.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "file_relay"
+path = "fuzz_targets/file_relay.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "stream_framer"
+path = "fuzz_targets/stream_framer.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "audio_relay"
+path = "fuzz_targets/audio_relay.rs"
+test = false
+doc = false
+
+# Not part of the root workspace.
+[workspace]

@@ -1,0 +1,480 @@
+//! TLS certificate setup and the `/source` body, which names the repository and the commit built.
+//!
+//! An operator-supplied certificate and key are used as given. Otherwise a self-signed pair is made
+//! once with rcgen and kept (mode 0600) in the TLS directory, `/var/lib/jdv/tls` by default; on
+//! Windows each of its files is judged through the trusted-files seam (win_tls.rs).
+//! The QUIC listener's pinned certificate is made in memory and never written.
+
+use std::fs::{self, File};
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use time::{Duration, OffsetDateTime};
+use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::rustls::pki_types::pem::PemObject;
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use wtransport::Identity;
+
+/// Where the self-signed pair lives unless told otherwise.
+pub const DEFAULT_TLS_DIR: &str = "/var/lib/jdv/tls";
+
+fn other(e: impl std::fmt::Display) -> io::Error {
+    io::Error::other(e.to_string())
+}
+
+/// The `/source` response body: `url` (where this build's source code is) and the commit this
+/// binary was built from.
+pub fn source_body(url: &str) -> String {
+    format!("repository: {url}\ncommit: {}\n", env!("JDV_BUILD_COMMIT"))
+}
+
+/// Builds the server config from `operator` (certificate and key PEM paths) if given, else from
+/// the self-signed pair in `dir`, making it first when it is not there.
+pub fn server_config(
+    operator: Option<(&Path, &Path)>,
+    dir: &Path,
+) -> io::Result<Arc<ServerConfig>> {
+    let own = (dir.join("cert.pem"), dir.join("key.pem"));
+    let (cert, key) = match operator {
+        Some((c, k)) => {
+            eprintln!("jdvd: TLS: using operator certificate {}", c.display());
+            #[cfg(unix)]
+            warn_if_shared(k);
+            (fs::read(c)?, fs::read(k)?)
+        }
+        #[cfg(unix)]
+        None => {
+            if own.0.exists() && own.1.exists() {
+                eprintln!(
+                    "jdvd: TLS: using self-signed certificate {}",
+                    own.0.display()
+                );
+            } else {
+                generate(dir, &own.0, &own.1)?;
+                eprintln!(
+                    "jdvd: TLS: no certificate supplied; made a self-signed one in {} (browsers will warn; pass --tls-cert and --tls-key to use your own)",
+                    dir.display()
+                );
+            }
+            (fs::read(&own.0)?, fs::read(&own.1)?)
+        }
+        // The bytes of the handles judged `Private`, the pair written first when it is not there.
+        #[cfg(windows)]
+        None => {
+            let files = jdv_platform_win::trusted::Win32;
+            let pair = crate::win_tls::own_pair(&files, dir, &own.0, &own.1)?;
+            eprintln!("jdvd: TLS: using the self-signed pair in {}", dir.display());
+            pair
+        }
+    };
+    let chain = CertificateDer::pem_slice_iter(&cert)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(other)?;
+    let key = PrivateKeyDer::from_pem_slice(&key).map_err(other)?;
+    let cfg = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .map_err(other)?;
+    Ok(Arc::new(cfg))
+}
+
+/// How far a pinned certificate's `notBefore` lies before it is made (1 hour).
+pub const PINNED_BACKDATE: Duration = Duration::hours(1);
+/// A pinned certificate's whole validity, from `notBefore` (13 days; the browsers' limit
+/// is under 14).
+pub const PINNED_VALIDITY: Duration = Duration::days(13);
+/// A pinned certificate's age at which it is replaced (7 days).
+pub const PINNED_ROTATE: Duration = Duration::days(7);
+/// A pinned certificate's age at which the next one is made and its hash named beside the served
+/// one's (6 days), so a page pins both before the listener changes.
+pub const PINNED_ANNOUNCE: Duration = Duration::days(6);
+/// How long the replaced certificate's hash is still named after the change (300 s).
+pub const PINNED_OVERLAP: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The QUIC listener's short-lived certificate for a self-signed install, which
+/// the page pins by `sha256`. Its key lives in memory only; it has no `Debug`, so it is never
+/// printed.
+pub struct Pinned {
+    pub identity: Identity,
+    /// The SHA-256 of the certificate's DER.
+    pub sha256: [u8; 32],
+    pub made: OffsetDateTime,
+}
+
+impl Pinned {
+    /// Whether it is due to be replaced: from [`PINNED_ROTATE`] after it was made.
+    pub fn due(&self, now: OffsetDateTime) -> bool {
+        now >= self.made + PINNED_ROTATE
+    }
+
+    /// Whether the next one is due to be made and announced: from [`PINNED_ANNOUNCE`] after it
+    /// was made.
+    pub fn announce_due(&self, now: OffsetDateTime) -> bool {
+        now >= self.made + PINNED_ANNOUNCE
+    }
+}
+
+/// A new pinned certificate made at `now`: self-signed ECDSA P-256 for `localhost`, valid from
+/// `now` − [`PINNED_BACKDATE`] for [`PINNED_VALIDITY`]. Nothing is written to disk.
+pub fn pinned(now: OffsetDateTime) -> io::Result<Pinned> {
+    let not_before = now - PINNED_BACKDATE;
+    let identity = Identity::self_signed_builder()
+        .subject_alt_names(["localhost"])
+        .not_before(not_before)
+        .offset_from_not_before(PINNED_VALIDITY)
+        .build()
+        .map_err(other)?;
+    let cert = identity.certificate_chain().as_slice().first();
+    let sha256 = *cert.ok_or_else(|| other("no certificate"))?.hash().as_ref();
+    Ok(Pinned {
+        identity,
+        sha256,
+        made: now,
+    })
+}
+
+/// Warns when the operator's key (a symlink is followed) is readable by group or others. jdvd
+/// still uses it; a metadata error is left to the read that follows.
+#[cfg(unix)]
+fn warn_if_shared(key: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(m) = fs::metadata(key) {
+        let mode = m.permissions().mode() & 0o7777;
+        if mode & 0o077 != 0 {
+            log::warn!(
+                target: "jdv::tls",
+                "TLS key {0} is readable by group or others (mode {mode:04o}); `chmod 600 {0}` fixes it",
+                key.display()
+            );
+        }
+    }
+}
+
+/// Makes the TLS directory 0700 if it is missing, then writes a fresh pair there with
+/// [`write_pair`], each file 0600.
+#[cfg(unix)]
+fn generate(dir: &Path, cert: &Path, key: &Path) -> io::Result<()> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    // create_new refuses to follow a planted symlink.
+    write_pair(cert, key, |tmp| {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(tmp)
+    })
+}
+
+/// Writes a fresh self-signed pair, replacing any half-present one. Each file is made by `create`
+/// at a temporary name, written, synced and renamed into place, key first: a crash leaves no
+/// truncated file, and a missing `cert.pem` makes the next start write again.
+pub(crate) fn write_pair(
+    cert: &Path,
+    key: &Path,
+    create: impl Fn(&Path) -> io::Result<File>,
+) -> io::Result<()> {
+    use std::io::Write;
+    let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).map_err(other)?;
+    let _ = fs::remove_file(cert);
+    for (path, pem) in [(key, ck.signing_key.serialize_pem()), (cert, ck.cert.pem())] {
+        let tmp = path.with_extension("pem.tmp");
+        match fs::remove_file(&tmp) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut f = create(&tmp)?;
+        f.write_all(pem.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)?;
+    }
+    Ok(())
+}
+
+/// A server config for tests: the self-signed pair in `dir` on unix; on Windows, whose own pair
+/// passes only on files owned by SYSTEM or Administrators, an operator pair
+/// written there.
+#[cfg(test)]
+pub(crate) fn test_config(dir: &Path) -> Arc<ServerConfig> {
+    #[cfg(unix)]
+    return server_config(None, dir).unwrap();
+    #[cfg(not(unix))]
+    {
+        let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let (c, k) = (dir.join("c.pem"), dir.join("k.pem"));
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(&c, ck.cert.pem()).unwrap();
+        std::fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
+        server_config(Some((&c, &k)), dir).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
+        let d = std::env::temp_dir().join(format!("jdvd-tls-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        Scratch(d)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn self_signed_is_made_0600_and_reused() {
+        let s = scratch("own");
+        let dir = s.0.join("tls");
+        server_config(None, &dir).unwrap();
+        let cert = fs::read(dir.join("cert.pem")).unwrap();
+        for f in ["cert.pem", "key.pem"] {
+            let m = fs::metadata(dir.join(f)).unwrap().permissions().mode();
+            assert_eq!(m & 0o777, 0o600, "{f}");
+        }
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "no temporary files left: {names:?}");
+        server_config(None, &dir).unwrap();
+        assert_eq!(cert, fs::read(dir.join("cert.pem")).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn half_present_pair_is_replaced() {
+        let s = scratch("half");
+        fs::write(s.0.join("cert.pem"), "junk").unwrap();
+        server_config(None, &s.0).unwrap();
+        let cert = fs::read_to_string(s.0.join("cert.pem")).unwrap();
+        assert!(cert.starts_with("-----BEGIN CERTIFICATE-----"), "{cert}");
+        assert!(s.0.join("key.pem").exists());
+    }
+
+    #[test]
+    fn operator_pair_is_used_and_default_dir_untouched() {
+        let supplied = scratch("op-supplied");
+        let ck = rcgen::generate_simple_self_signed(vec!["example.test".to_string()]).unwrap();
+        let (c, k) = (supplied.0.join("c.pem"), supplied.0.join("k.pem"));
+        fs::write(&c, ck.cert.pem()).unwrap();
+        fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
+        let dir = scratch("op-dir");
+        server_config(Some((&c, &k)), &dir.0).unwrap();
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn bad_operator_files_are_errors() {
+        let s = scratch("bad");
+        let d = &s.0;
+        fs::write(d.join("c.pem"), "not pem").unwrap();
+        fs::write(d.join("k.pem"), "not pem").unwrap();
+        assert!(server_config(Some((&d.join("c.pem"), &d.join("k.pem"))), d).is_err());
+        assert!(server_config(Some((&d.join("none"), &d.join("none"))), d).is_err());
+    }
+
+    /// Writes an operator pair in `d` with the key at `mode`; returns (cert, key).
+    #[cfg(unix)]
+    fn operator_pair(d: &Path, mode: u32) -> (PathBuf, PathBuf) {
+        let ck = rcgen::generate_simple_self_signed(vec!["example.test".to_string()]).unwrap();
+        let (c, k) = (d.join("c.pem"), d.join("k.pem"));
+        fs::write(&c, ck.cert.pem()).unwrap();
+        fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
+        fs::set_permissions(&k, fs::Permissions::from_mode(mode)).unwrap();
+        (c, k)
+    }
+
+    #[cfg(unix)]
+    fn mode_warning(k: &Path, mode: u32) -> String {
+        format!(
+            "WARN jdv::tls: TLS key {0} is readable by group or others (mode {mode:04o}); `chmod 600 {0}` fixes it",
+            k.display()
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_or_world_readable_operator_key_warns_once_and_still_builds() {
+        for mode in [0o644, 0o640] {
+            let s = scratch(&format!("mode-{mode:o}"));
+            let (c, k) = operator_pair(&s.0, mode);
+            crate::log::capture::start();
+            server_config(Some((&c, &k)), &s.0).unwrap();
+            assert_eq!(crate::log::capture::take(), [mode_warning(&k, mode)]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_operator_key_logs_nothing() {
+        for mode in [0o600, 0o400] {
+            let s = scratch(&format!("mode-{mode:o}"));
+            let (c, k) = operator_pair(&s.0, mode);
+            crate::log::capture::start();
+            server_config(Some((&c, &k)), &s.0).unwrap();
+            assert!(crate::log::capture::take().is_empty(), "{mode:o}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_operator_key_is_judged_by_its_target() {
+        for (mode, warns) in [(0o600, false), (0o644, true)] {
+            let s = scratch(&format!("link-{mode:o}"));
+            let (c, k) = operator_pair(&s.0, mode);
+            let link = s.0.join("privkey.pem");
+            std::os::unix::fs::symlink(&k, &link).unwrap();
+            crate::log::capture::start();
+            server_config(Some((&c, &link)), &s.0).unwrap();
+            let want: Vec<String> = if warns {
+                vec![mode_warning(&link, mode)]
+            } else {
+                vec![]
+            };
+            assert_eq!(crate::log::capture::take(), want);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn self_signed_key_is_not_checked() {
+        let s = scratch("own-unchecked");
+        server_config(None, &s.0).unwrap();
+        fs::set_permissions(s.0.join("key.pem"), fs::Permissions::from_mode(0o644)).unwrap();
+        crate::log::capture::start();
+        server_config(None, &s.0).unwrap();
+        assert!(crate::log::capture::take().is_empty());
+    }
+
+    /// A made time with whole seconds, as X.509 records them.
+    fn at() -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(1_795_000_000).unwrap()
+    }
+
+    fn der(p: &Pinned) -> &[u8] {
+        p.identity.certificate_chain().as_slice()[0].der()
+    }
+
+    #[test]
+    fn pinned_validity_is_13_days_from_an_hour_ago() {
+        let p = pinned(at()).unwrap();
+        let (_, cert) = x509_parser::parse_x509_certificate(der(&p)).unwrap();
+        let v = cert.validity();
+        let start = (at() - Duration::hours(1)).unix_timestamp();
+        assert_eq!(v.not_before.timestamp(), start);
+        assert_eq!(v.not_after.timestamp(), start + 13 * 86_400);
+        assert_eq!(p.made, at());
+    }
+
+    #[test]
+    fn pinned_key_is_p256() {
+        use x509_parser::oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY};
+        let p = pinned(at()).unwrap();
+        let (_, cert) = x509_parser::parse_x509_certificate(der(&p)).unwrap();
+        let alg = &cert.public_key().algorithm;
+        assert_eq!(alg.algorithm, OID_KEY_TYPE_EC_PUBLIC_KEY);
+        let curve = alg.parameters.as_ref().unwrap().as_oid().unwrap();
+        assert_eq!(curve, OID_EC_P256);
+        let names = cert.subject_alternative_name().unwrap().unwrap();
+        assert_eq!(
+            format!("{:?}", names.value.general_names),
+            r#"[DNSName("localhost")]"#
+        );
+    }
+
+    #[test]
+    fn pinned_hash_matches_the_der() {
+        use sha2::{Digest, Sha256};
+        let p = pinned(at()).unwrap();
+        assert_eq!(p.sha256, <[u8; 32]>::from(Sha256::digest(der(&p))));
+    }
+
+    #[test]
+    fn two_calls_differ() {
+        let (a, b) = (pinned(at()).unwrap(), pinned(at()).unwrap());
+        assert_ne!(a.sha256, b.sha256);
+        let key = |p: &Pinned| p.identity.private_key().secret_der().to_vec();
+        assert_ne!(key(&a), key(&b));
+    }
+
+    #[test]
+    fn due_at_7_days() {
+        let p = pinned(at()).unwrap();
+        let week = Duration::days(7);
+        assert!(!p.due(at() + week - Duration::seconds(1)));
+        assert!(p.due(at() + week));
+        assert!(!p.due(at()));
+    }
+
+    /// The next one is announced a day before, and the old hash goes 300 s after.
+    #[test]
+    fn announced_at_6_days() {
+        let p = pinned(at()).unwrap();
+        let six = Duration::days(6);
+        assert!(!p.announce_due(at() + six - Duration::seconds(1)));
+        assert!(p.announce_due(at() + six));
+        assert!(!p.due(at() + six));
+        assert_eq!(PINNED_ROTATE - PINNED_ANNOUNCE, Duration::days(1));
+        assert_eq!(PINNED_OVERLAP.as_secs(), 300);
+    }
+
+    #[test]
+    fn nothing_is_written() {
+        let s = scratch("pinned");
+        test_config(&s.0);
+        let listing = || {
+            let mut l: Vec<_> = fs::read_dir(&s.0)
+                .unwrap()
+                .map(|e| {
+                    let e = e.unwrap();
+                    (e.file_name(), fs::read(e.path()).unwrap())
+                })
+                .collect();
+            l.sort();
+            l
+        };
+        let before = listing();
+        let _kept = (
+            pinned(at()).unwrap(),
+            pinned(OffsetDateTime::now_utc()).unwrap(),
+        );
+        assert_eq!(listing(), before);
+    }
+
+    /// Every build carries a real commit: CI and dev builds from git, tarball builds via `JDV_SHA`.
+    #[test]
+    fn source_body_has_repository_and_commit() {
+        let b = source_body(env!("CARGO_PKG_REPOSITORY"));
+        assert!(
+            b.starts_with("repository: https://github.com/JollyDV/jollydv\ncommit: "),
+            "{b}"
+        );
+        let other = source_body("https://example.test/fork");
+        assert!(other.starts_with("repository: https://example.test/fork\ncommit: "));
+        assert_eq!(other.lines().count(), 2);
+        let commit = b.split("commit: ").nth(1).unwrap().trim_end();
+        assert!(
+            commit.len() >= 7 && commit.bytes().all(|c| c.is_ascii_hexdigit()),
+            "{b}"
+        );
+        let sha = option_env!("JDV_SHA").filter(|s| s.len() >= 7);
+        if let Some(sha) = sha.filter(|s| s.bytes().all(|c| c.is_ascii_hexdigit())) {
+            assert_eq!(commit, sha.to_ascii_lowercase(), "JDV_SHA wins over git");
+        }
+    }
+}

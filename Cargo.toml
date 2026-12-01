@@ -1,0 +1,43 @@
+# The JollyDV workspace: the server in Rust; the browser client is in web/ (TypeScript).
+[workspace]
+resolver = "3"
+members = [
+    "crates/jdvd",
+    "crates/jdv-agent",
+    "crates/jdv-proto",
+    "crates/jdv-transport",
+    "crates/jdv-capture",
+    "crates/jdv-codec",
+    "crates/jdv-input",
+    "crates/jdv-platform-win",
+    "crates/jdv-platform-win-setup",
+    "crates/jdv-platform-linux",
+    "crates/jdv-cli",
+    "crates/jdv-win-probe",
+]
+# Vendored crates are not workspace members: they keep their own edition and lints (docs/THIRD_PARTY.md).
+exclude = ["third_party/vpx-encode", "third_party/openh264"]
+
+[workspace.package]
+version = "0.2.0-beta.2"
+edition = "2024"
+rust-version = "1.90"
+license = "Apache-2.0"
+repository = "https://github.com/JollyDV/jollydv"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Every unsafe block carries a // SAFETY: comment. unsafe itself is forbidden outside
+# jdv-capture, jdv-input and jdv-platform-* by #![forbid(unsafe_code)] in each other crate.
+undocumented_unsafe_blocks = "deny"
+
+# The VP9 realtime fix: vpx-encode 0.6.2 is vendored unmodified, so that its realtime controls can be added under
+# third_party/, the only place outside jdv-capture/input/platform where unsafe is allowed.
+[patch.crates-io]
+vpx-encode = { path = "third_party/vpx-encode" }
+# openh264 0.9.9 is vendored unmodified, so that an in-place bitrate change (SetOption, unsafe) can be added under
+# third_party/; jdv-codec keeps #![forbid(unsafe_code)].
+openh264 = { path = "third_party/openh264" }

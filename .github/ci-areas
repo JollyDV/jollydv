@@ -1,0 +1,45 @@
+# The CI area map: which test suites a change reaches. .github/scripts/changes.sh reads it, and its `test` mode checks
+# it against ci-areas.cases. A line is `<area> <glob>`; `#` starts a comment.
+# - A path takes every area whose glob matches all of it (`*` matches across `/`, `?` one character), and a path that
+#   no line matches selects `all`, which runs every suite.
+# - When a test starts reading a file outside its suite's tree, add a line here and one in ci-areas.cases in the same
+#   PR.
+
+# rust: the workspace, and every file a Rust test reads outside crates/
+rust crates/*
+rust third_party/*
+rust Cargo.toml
+rust deny.toml                        # deb_files
+rust NOTICE                           # deb_files, deb_copyright
+rust LICENSE                          # deb_copyright, docs_content
+rust docs/PROVENANCE.md               # docs_content
+rust docs/branding.md                 # deb_files, and the docs set
+rust README.md                        # the docs set: docs_commands, docs_flags, docs_content
+rust CONTRIBUTING.md
+rust CHANGELOG.md
+rust docs/INSTALL.md
+rust docs/USER-GUIDE.md
+rust docs/ARCHITECTURE.md
+# what the docs set links to: docs_content's docs_links_resolve fails when one of them goes
+rust docs/THIRD_PARTY.md
+rust spec/protocol.md
+rust spec/local-channel.md
+rust spec/adr/ADR-001-architecture.md
+
+web web/*
+web crates/jdv-proto/tests/vectors/*  # the cbor, files, framer, keyboard, pointer and proto web tests
+
+behaviour tests/behaviour/*
+behaviour web/*
+
+docs docs/*
+docs spec/*
+docs *.md
+
+# The fixed paths: the reader selects `all` for them whatever this file says (and for a path git quoted)
+all .github/*
+all rust-toolchain*
+all Cargo.lock
+all */Cargo.lock
+all package-lock.json
+all */package-lock.json

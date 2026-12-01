@@ -1,0 +1,11 @@
+# gitleaks configuration for JollyDV. Extends the default ruleset; allow-list only test fixtures by path.
+title = "JollyDV"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures that contain placeholder values only"
+paths = [
+  '''^tests/fixtures/.*''',
+]

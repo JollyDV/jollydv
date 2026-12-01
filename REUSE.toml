@@ -1,0 +1,52 @@
+# The copyright and licence lines for files that carry none of their own (REUSE Specification 3.3). The first
+# annotation covers the tree; each one after it is a third-party path that docs/THIRD_PARTY.md records, and takes
+# its place. The licence texts are in LICENSES/.
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 the JollyDV authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "third_party/vpx-encode/**"
+precedence = "override"
+SPDX-FileCopyrightText = "Andrew Straw and Ram Kaniyur (vpx-encode authors, per its Cargo.toml)"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "third_party/vpx-encode/src/lib.rs" # with our modifications, marked `jdv`
+precedence = "override"
+SPDX-FileCopyrightText = ["Andrew Straw and Ram Kaniyur (vpx-encode authors, per its Cargo.toml)", "2026 the JollyDV authors"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "third_party/openh264/**"
+precedence = "override"
+SPDX-FileCopyrightText = "Ralf Biedert"
+SPDX-License-Identifier = "BSD-2-Clause"
+
+[[annotations]]
+path = "third_party/openh264/src/encoder.rs" # with our modification, marked `jdv`
+precedence = "override"
+SPDX-FileCopyrightText = ["Ralf Biedert", "2026 the JollyDV authors"]
+SPDX-License-Identifier = "BSD-2-Clause"
+
+[[annotations]]
+path = "crates/jdv-platform-linux/deb/openh264-BINARY_LICENSE.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "2014 Cisco Systems, Inc."
+SPDX-License-Identifier = "LicenseRef-OpenH264-Binary-License"
+
+[[annotations]]
+path = "crates/jdv-platform-win-setup/package/vdd-LICENSE.txt"
+precedence = "override"
+SPDX-FileCopyrightText = "2024 Virtual Display"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = "crates/jdv-platform-linux/deb/notices-extra/opusic-sys.bundled.txt" # Opus's COPYING, verbatim
+precedence = "override"
+SPDX-FileCopyrightText = "2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon"
+SPDX-License-Identifier = "BSD-3-Clause"

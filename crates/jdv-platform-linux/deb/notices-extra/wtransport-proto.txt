@@ -1,0 +1,3 @@
+wtransport-proto is licensed under MIT OR Apache-2.0, and its crates.io source holds no licence file. It comes from
+the same repository and authors as wtransport: the MIT text, with its copyright line, is under wtransport in this
+file; the Apache License 2.0 text is in /usr/share/common-licenses/Apache-2.0.

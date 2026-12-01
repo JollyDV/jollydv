@@ -1,0 +1,23 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: jdv
+Source: @SOURCE@
+Comment: The licences of the third-party components built into the binaries are in
+ /usr/share/doc/jollydv/third-party-licenses.txt.gz.
+
+Files: *
+Copyright: 2026 the JollyDV authors
+License: Apache-2.0
+ On Debian systems, the full text of the Apache License, Version 2.0 is in
+ /usr/share/common-licenses/Apache-2.0. The package's NOTICE is /usr/share/doc/jollydv/NOTICE.
+
+Files: usr/lib/jdv/libopenh264.so
+Copyright: 2014 Cisco Systems, Inc.
+License: Cisco-OpenH264-binary
+ OpenH264 Video Codec provided by Cisco Systems, Inc.
+ .
+ The OpenH264 file is not part of this package. It is fetched to this machine only on request (the debconf
+ question of this package, or jdv-openh264 enable), from Cisco, over HTTPS, and is checked against a pinned hash.
+ .
+ The licence text of Cisco's binary follows.
+ .
+@OPENH264_TEXT@

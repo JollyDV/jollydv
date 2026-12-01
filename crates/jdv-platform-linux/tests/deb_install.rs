@@ -1,0 +1,251 @@
+//! The container install test's driver: `run-install-test.sh` against a fake `docker` on `PATH` that logs its
+//! arguments. `test-install.sh` itself needs the container; here it gets `bash -n`, and its functions run
+//! sourced, on canned lists and fake tools.
+#![cfg(unix)]
+
+mod common;
+
+use common::{TempDir, deb_dir, fake_path, fake_tool};
+use std::fs;
+use std::process::{Command, Output};
+
+/// The fake: `run` prints a container ID; `exec ... is-system-running` prints `$FAKE_STATE` (default `running`);
+/// `exec ... test-install.sh` prints a check line and exits `$FAKE_STATUS` (default 0).
+const FAKE_DOCKER: &str = r#"case "$1" in
+run) echo fakecid ;;
+exec) case "$*" in
+    *is-system-running*) echo "${FAKE_STATE:-running}" ;;
+    *test-install.sh*) echo "INSTALL 1-apt-install PASS"; exit "${FAKE_STATUS:-0}" ;;
+    esac ;;
+esac"#;
+
+/// Runs the script on a stub deb with the fake docker and `envs`; returns its output and the docker log.
+fn run(envs: &[(&str, &str)]) -> (Output, String) {
+    let t = TempDir::new();
+    fake_tool(&t, "docker", FAKE_DOCKER);
+    let deb = t.path().join("jdv.deb");
+    fs::write(&deb, "stub").unwrap();
+    let out = Command::new("bash")
+        .arg(deb_dir().join("run-install-test.sh"))
+        .arg(&deb)
+        .env("PATH", fake_path(&t))
+        .envs(envs.iter().copied())
+        .output()
+        .unwrap();
+    let log = fs::read_to_string(t.path().join("calls.log")).unwrap_or_default();
+    (out, log)
+}
+
+fn removed_last(log: &str) {
+    assert_eq!(
+        log.lines().last(),
+        Some("docker rm -f fakecid"),
+        "the container isn't removed last:\n{log}"
+    );
+}
+
+#[test]
+fn starts_a_systemd_container_with_the_flags() {
+    let (out, log) = run(&[]);
+    assert!(out.status.success(), "{out:?}");
+    let first = log.lines().next().unwrap();
+    assert!(
+        first.starts_with(
+            "docker run -d --privileged --cgroupns=host --tmpfs /run --tmpfs /run/lock ubuntu:24.04 "
+        ),
+        "{first}"
+    );
+    assert!(
+        first.contains("apt-get install") && first.contains("systemd"),
+        "{first}"
+    );
+    // ubuntu:24.04's systemd has no /sbin/init; systemd-sysv provides it
+    assert!(first.contains(" systemd-sysv "), "{first}");
+    // ubuntu:24.04 is a minimized image whose dpkg config drops /usr/share/doc (the install test's check 2)
+    assert!(
+        first.contains("rm -f /etc/dpkg/dpkg.cfg.d/excludes && "),
+        "{first}"
+    );
+    assert!(first.ends_with("exec /sbin/init"), "{first}");
+    // its policy-rc.d (exit 101) stays while the dependencies install, then goes before jdv's postinst (check 3)
+    let deps = log
+        .lines()
+        .position(|l| l.contains("apt-get satisfy") && l.contains("rm -f /usr/sbin/policy-rc.d"));
+    let test = log
+        .lines()
+        .position(|l| l.contains("bash /tmp/jdv-install/test-install.sh"));
+    assert!(deps.is_some() && deps < test, "{log}");
+    for want in [
+        "docker exec fakecid systemctl is-system-running",
+        "docker cp ",
+        "/test-install.sh fakecid:",
+        "docker exec fakecid bash /tmp/jdv-install/test-install.sh /tmp/jdv-install/jdv.deb",
+    ] {
+        assert!(log.contains(want), "no {want:?} in:\n{log}");
+    }
+    assert!(
+        log.contains("jdv.deb fakecid:/tmp/jdv-install/jdv.deb"),
+        "{log}"
+    );
+}
+
+#[test]
+fn success_prints_the_output_and_removes_the_container() {
+    let (out, log) = run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("INSTALL 1-apt-install PASS"), "{stdout}");
+    removed_last(&log);
+}
+
+#[test]
+fn degraded_counts_as_booted() {
+    let (out, log) = run(&[("FAKE_STATE", "degraded")]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(log.contains("test-install.sh"), "{log}");
+}
+
+#[test]
+fn the_exit_status_is_passed_through_and_the_container_removed() {
+    for status in ["1", "3"] {
+        let (out, log) = run(&[("FAKE_STATUS", status)]);
+        assert_eq!(out.status.code(), Some(status.parse().unwrap()), "{out:?}");
+        removed_last(&log);
+    }
+}
+
+#[test]
+fn a_boot_timeout_fails_and_removes_the_container() {
+    let (out, log) = run(&[("FAKE_STATE", "starting"), ("JDV_BOOT_WAIT", "2")]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("systemd didn't come up"), "{stderr}");
+    assert!(
+        !log.contains("test-install.sh"),
+        "the test ran without systemd:\n{log}"
+    );
+    removed_last(&log);
+}
+
+/// `check_files` fails when the session worker is missing (run with an `owned` that reports the paths in
+/// `$MISSING` as missing, as the real one does for a path absent from the install).
+#[test]
+fn file_check_fails_when_the_session_worker_is_missing() {
+    let script = deb_dir().join("test-install.sh");
+    let body = format!(
+        r#"fail() {{ echo "FAIL $*"; return 1; }}
+owned() {{ case " $MISSING " in *" $1 "*) fail "$1 is missing" ;; *) echo "OK $1 $2" ;; esac; }}
+eval "$(sed -n '/^check_files() {{/,/^}}/p' '{}')"
+check_files"#,
+        script.display()
+    );
+    let run = |missing: &str| {
+        let out = Command::new("bash")
+            .args(["-c", &body])
+            .env("MISSING", missing)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let worker = "/usr/lib/jdv/jdv-session-worker";
+    let stdout = run(worker);
+    assert!(
+        stdout.contains(&format!("FAIL {worker} is missing")),
+        "{stdout}"
+    );
+    let stdout = run("");
+    assert!(stdout.contains(&format!("OK {worker} 755")), "{stdout}");
+}
+
+/// Runs `body` in a bash that sourced `test-install.sh` (which then only defines its functions), in `t`'s
+/// directory with its fakes first on `PATH`; returns stdout.
+fn sourced(t: &TempDir, body: &str, envs: &[(&str, &str)]) -> String {
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(format!("source \"$1\"\n{body}"))
+        .arg("test-install")
+        .arg(deb_dir().join("test-install.sh"))
+        .current_dir(t.path())
+        .env("PATH", fake_path(t))
+        .envs(envs.iter().copied())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The package-list comparison on canned before and after lists.
+#[test]
+fn the_package_comparison_names_an_added_sound_server_and_a_removed_package() {
+    const BODY: &str = r#"tr ' ' '\n' <<<"$B" >before; tr ' ' '\n' <<<"$A" >after
+for c in check_no_sound_server check_nothing_removed; do $c before after; echo "$?:$why"; why=; done"#;
+    // before | after | check_no_sound_server's reason | check_nothing_removed's
+    for case in [
+        "libc6 xfce4|jollydv libc6 pulseaudio xfce4|the install added pulseaudio|",
+        "libc6 xfce4|jollydv xfce4||the install removed libc6",
+        // clean: the sound server was there before, and the other two only have one's name in theirs
+        "libc6 pipewire|jollydv libc6 libpipewire-0.3-0t64 pipewire pulseaudio-utils||",
+    ] {
+        let f: Vec<_> = case.split('|').collect();
+        let stdout = sourced(&TempDir::new(), BODY, &[("B", f[0]), ("A", f[1])]);
+        let line = |why: &str| format!("{}:{why}\n", u8::from(!why.is_empty()));
+        assert_eq!(stdout, line(f[2]) + &line(f[3]), "{case}");
+    }
+}
+
+/// What `check_session` meets, as `name:body` fakes: no sound server unless `$SOUND` names one, a `/login` that
+/// answers 200 with a token, a client that fails with `$ATTACH` if set, and a jdvd that has `jdvcheck`'s session
+/// until it is closed.
+const SESSION_FAKES: &str = r#"id:
+usermod:
+systemctl:
+chpasswd:cat >/dev/null
+ss:echo LISTEN
+dpkg-query:printf 'installed %s\n' libpulse0 $SOUND; echo 'config-files pipewire'
+curl:cat >/dev/null; for a; do [ "$o" != -o ] || echo '{"token":"t"}' >"$a"; o=$a; done; printf 200
+python3:cat >/dev/null; [ -z "$ATTACH" ] || { printf 'Traceback\n%s\n' "$ATTACH" >&2; exit 1; }
+jdv:case $* in *list) printf 'ID\tUSER\tKIND\tATTACHED\n'; [ -e closed ] || printf 's1\tjdvcheck\n' ;; *) : >closed ;; esac"#;
+
+/// The session check signs in as the login check's user, attaches, locks the account
+/// again whatever happened, and closes the session `jdv session list` showed.
+#[test]
+fn the_session_check_attaches_as_the_login_user_and_closes_its_session() {
+    let run = |envs: &[(&str, &str)]| {
+        let t = TempDir::new();
+        for (name, body) in SESSION_FAKES.lines().map(|l| l.split_once(':').unwrap()) {
+            fake_tool(&t, name, body);
+        }
+        let stdout = sourced(&t, "log=$PWD/log; check_session; echo \"$?:$why\"", envs);
+        let log = t.path().join("calls.log");
+        (stdout, fs::read_to_string(log).unwrap())
+    };
+    let (stdout, log) = run(&[]);
+    assert_eq!(stdout, "0:\n", "{log}");
+    let order =
+        "usermod --expiredate  jdvcheck|curl |python3 - |usermod --lock|jdv session close s1";
+    let at = |call| {
+        log.find(call)
+            .unwrap_or_else(|| panic!("no {call:?} in:\n{log}"))
+    };
+    assert!(order.split('|').is_sorted_by_key(at));
+    let (stdout, log) = run(&[("ATTACH", "jdvd answered error")]);
+    assert_eq!(stdout, "1:no session came up: jdvd answered error\n");
+    assert!(log.contains("usermod --lock") && !log.contains(" close "));
+    let (stdout, log) = run(&[("SOUND", "pulseaudio")]);
+    let why = "pulseaudio is installed, so this host has a sound server";
+    assert_eq!(
+        (stdout, log.contains("curl")),
+        (format!("1:{why}\n"), false)
+    );
+}
+
+#[test]
+fn both_scripts_parse() {
+    for name in ["run-install-test.sh", "test-install.sh"] {
+        let out = Command::new("bash")
+            .arg("-n")
+            .arg(deb_dir().join(name))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "bash -n {name}: {out:?}");
+    }
+}

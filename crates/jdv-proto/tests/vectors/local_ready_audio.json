@@ -1,0 +1,8 @@
+{
+  "cbor_b64": "o2Vwcm90bwFmY29kZWNzgWRoMjY0ZWF1ZGlvgWRvcHVz",
+  "value": {
+    "proto": 1,
+    "codecs": ["h264"],
+    "audio": ["opus"]
+  }
+}

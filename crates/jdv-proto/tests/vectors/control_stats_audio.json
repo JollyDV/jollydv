@@ -1,0 +1,14 @@
+{
+  "cbor_b64": "qWZydHRfdXMZA4Rpb2Zmc2V0X3VzOCdjZnBz+VNwa2JpdHJhdGVfYnBzGgA9CQBlY29kZWNkaDI2NG1lbmNvZGVfdXNfcDUwGQnEZWRyb3BzA2VhdWRpb2RzaGVka2F1ZGlvX2Ryb3BzBw==",
+  "value": {
+    "audio": "shed",
+    "audio_drops": 7,
+    "bitrate_bps": 4000000,
+    "codec": "h264",
+    "drops": 3,
+    "encode_us_p50": 2500,
+    "fps": 59.5,
+    "offset_us": -40,
+    "rtt_us": 900
+  }
+}

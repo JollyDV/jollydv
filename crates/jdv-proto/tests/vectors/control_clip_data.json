@@ -1,0 +1,12 @@
+{
+  "cbor_b64": "pGJpZAJmb2Zmc2V0AGRsYXN09WRkYXRhQmhp",
+  "value": {
+    "data": [
+      104,
+      105
+    ],
+    "id": 2,
+    "last": true,
+    "offset": 0
+  }
+}

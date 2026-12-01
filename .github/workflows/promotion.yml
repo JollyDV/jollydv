@@ -1,0 +1,32 @@
+name: promotion
+# The check `promotion`, which main's ruleset requires: a PR to main is a promotion, so its head must be this
+# repository's own develop (.github/scripts/promotion.sh; a repository with no develop yet passes it). It runs when a
+# PR is opened against main, on each new commit, when reopened, and when edited, which is how GitHub reports a change
+# of base: a PR that a green ci let through to develop and that is then retargeted to main is checked again. A PR to
+# main that never ran it has no `promotion` check on its head, so it can't merge.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main]
+# A newer event on the PR cancels its older run, which reads `cancelled`; only the newest run counts.
+concurrency:
+  group: promotion-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  promotion:
+    name: promotion
+    runs-on: ubuntu-slim # the 1-core runner, with bash, git, gh and jq, as ci.yml's `changes` job
+    timeout-minutes: 5
+    steps:
+      - name: Run actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # the script lists the branches through the API, with GH_TOKEN
+      - name: a PR to main comes from develop
+        env: # through the environment, never interpolated into the script
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: .github/scripts/promotion.sh

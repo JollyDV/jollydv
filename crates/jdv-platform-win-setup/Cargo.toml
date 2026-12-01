@@ -1,0 +1,56 @@
+[package]
+name = "jdv-platform-win-setup"
+description = "jdv-setup: the Windows installer's steps, planned without OS calls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The program: on Windows the installer, elsewhere "Windows only" and exit code 2.
+[[bin]]
+name = "jdv-setup"
+path = "src/bin/jdv-setup.rs"
+
+[dependencies]
+# OpenH264: a pure-Rust, decode-only bzip2 (no C toolchain for either Windows target), and the hash check.
+bzip2-rs = { version = "0.1", default-features = false }
+sha2 = "0.10"
+
+# Only the features holding the Win32 calls `src/win/` makes.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_System_LibraryLoader", # win (SetDefaultDllDirectories)
+    "Win32_Security",                # win/acl (descriptors, access lists, SIDs)
+    "Win32_Security_Authorization",  # win/acl (SDDL, GetSecurityInfo, SetSecurityInfo)
+    "Win32_Storage_FileSystem",      # win/acl (CreateDirectoryW, CreateFileW)
+    "Win32_Security",             # win/os (GetTokenInformation)
+    "Win32_Storage_FileSystem",   # win/acl, win/stage (MoveFileExW)
+    "Win32_System_Com",           # win/os (CoTaskMemFree)
+    "Win32_System_Registry",      # win/os (RegGetValueW)
+    "Win32_System_Threading",     # win/os (OpenProcessToken)
+    "Win32_UI_Shell",             # win/os (SHGetKnownFolderPath)
+    "Win32_Security",                 # win/registry (RegCreateKeyExW's SECURITY_ATTRIBUTES)
+    "Win32_System_Registry",          # win/registry (the Uninstall key)
+    "Win32_System_SystemInformation", # win/registry (GetSystemDirectoryW)
+    "Win32_NetworkManagement_WindowsFirewall", # win/firewall (INetFwPolicy2, INetFwRule)
+    "Win32_Security",                    # win/process (CreateProcessW's SECURITY_ATTRIBUTES)
+    "Win32_System_Com",                        # win/firewall (COM for the Firewall API)
+    "Win32_System_Console",              # win/process (GetStdHandle)
+    "Win32_System_Diagnostics_ToolHelp", # win/process (the process snapshot)
+    "Win32_System_SystemInformation",    # win/process (GetSystemDirectoryW)
+    "Win32_System_Threading",            # win/process (OpenProcess, CreateProcessW, the attribute list)
+    "Win32_System_Services",      # win/scm (the service's creation, configuration and query)
+    "Win32_Devices_DeviceAndDriverInstallation", # win/pnp (SetupAPI's device list, CfgMgr32's device status)
+    "Win32_Devices_Properties",                  # win/pnp (SetupDiGetDevicePropertyW, DEVPKEY_Device_DriverInfPath)
+    "Win32_System_Diagnostics_Debug",            # win/pnp (SetupGetInfDriverStoreLocationW's gate, with SystemInformation)
+    "Win32_System_Registry",                     # win/pnp (REGSTR_VAL_MAX_HCID_LEN)
+    "Win32_Security_Cryptography",         # win/trust (the certificate store; WINTRUST_DATA)
+    "Win32_Security_Cryptography_Catalog", # win/trust (CRYPT_PROVIDER_DATA and its helpers)
+    "Win32_Security_Cryptography_Sip",     # win/trust (CRYPT_PROVIDER_DATA and its helpers)
+    "Win32_Security_WinTrust",             # win/trust (WinVerifyTrust, the provider data)
+] }
+
+[lints]
+workspace = true

@@ -1,0 +1,300 @@
+# Windows CI on GitHub's hosted runner. Job `msvc`: the x86_64-pc-windows-msvc release build with the static C
+# runtime and the unit tests; on main, also the artifact `jdv-win-msvc`, the build that Windows test machines run.
+# Job `probe`: the Windows probe, by manual dispatch, which fails only on a failed build. Neither job reads a secret.
+name: windows
+
+# The pull_request set stays this narrow because a red run blocks the merge where the repository's rules require it,
+# as in `package.yml`. There is no scheduled trigger.
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - "crates/**"
+      - "web/**"
+      - "third_party/**" # vendored crates; openh264 is compiled into the Windows build
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/windows.yml"
+  pull_request:
+    paths:
+      - "crates/jdv-platform-win/**"
+      - "crates/jdv-win-probe/**"
+      - "crates/jdvd/src/win_*.rs"
+      - "crates/jdv-agent/src/win_*.rs"
+      - "crates/jdv-capture/src/dxgi/**"
+      - "crates/jdv-input/src/sendinput/**"
+      - "crates/jdv-codec/Cargo.toml"
+      - "crates/*/src/**/windows.rs"
+      - "crates/*/src/**/windows/**"
+      # Windows-only files outside that layout: the setup crate and jdvd's Windows platform module. A new
+      # Windows-only file elsewhere needs its path added here.
+      - "crates/jdv-platform-win-setup/**"
+      - "crates/jdvd/src/platform_win.rs"
+      # The vendored openh264 is compiled into the msvc build (vpx-encode isn't: VP9 is cfg(not(windows))).
+      - "third_party/openh264/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "msvc: the build, tests and (on main) the artifact; probe: the probe's PA-83 and PA-90 run"
+        type: choice
+        options: [msvc, probe]
+        default: msvc
+
+# Runs are grouped per ref: a pull request's newer push cancels its older
+# run, and main's pushes queue: one runs, one waits, and a newer push replaces the waiting one (which reads
+# `cancelled`), so a running build is never cancelled. A probe dispatch has a group of its own
+# so that it never waits behind or replaces the run that makes main's artifact.
+concurrency:
+  group: windows-${{ github.ref }}-${{ inputs.job || 'msvc' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0" # smaller cached target directory
+  JDV_SHA: ${{ github.sha }} # jdvd's build.rs records it for /source, as build-deb.sh does
+  # The crates in the cross-check list (ci.yml's `cargo check for Windows` step). Keep in step.
+  JDV_WIN_CRATES: >-
+    -p jdv-proto -p jdv-transport -p jdv-capture -p jdv-codec -p jdv-input -p jdv-cli -p jdv-platform-linux
+    -p jdv-platform-win -p jdv-win-probe -p jdv-platform-win-setup -p jdvd -p jdv-agent
+
+jobs:
+  msvc:
+    name: msvc
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'msvc'
+    runs-on: windows-2025 # a pinned label, never windows-latest
+    timeout-minutes: 60 # a first bound, until five push runs have been measured
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static" # the static C runtime (target builds only, not build scripts)
+      # The artifact on a push to main, and on a dispatch on main.
+      ARTIFACT: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain ci.yml pins; bump it with ci.yml's pin and with the cache key's 1.99.1 below.
+      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1 branch
+        with:
+          targets: x86_64-pc-windows-msvc
+      # The cargo cache: the cargo registry and target directory, keyed on Cargo.lock and the
+      # toolchain under the ISO week, refreshed from main only. Every run restores; only a push to main saves (the
+      # `cargo cache save` step below), and only when the exact key missed: the dependency set or the toolchain
+      # changed, or the week rolled, so a cold build runs at least weekly. A pull-request run never saves.
+      - name: cache week (ISO)
+        id: week
+        shell: bash
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: cargo cache restore
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: msvc-rust-1.99.1-${{ steps.week.outputs.week }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: msvc-rust-1.99.1-${{ steps.week.outputs.week }}-
+      # Nothing assumes the session or a resolution; print what the runner is.
+      - name: venue
+        shell: powershell
+        run: |
+          [Environment]::OSVersion.VersionString
+          "user $env:USERNAME, session $((Get-Process -Id $PID).SessionId), PowerShell $($PSVersionTable.PSVersion)"
+          rustc -Vv
+      # The release binaries of every member that builds for Windows, every cargo call --locked.
+      - name: cargo build --release (x86_64-pc-windows-msvc)
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/msvc-logs"
+          # The cached target/ may hold an .exe from a binary since removed; the import check and the zip take
+          # every release .exe, so only this build's may be there.
+          rm -f target/x86_64-pc-windows-msvc/release/*.exe
+          # shellcheck disable=SC2086 # JDV_WIN_CRATES is a list of -p flags
+          cargo build --release --locked --target x86_64-pc-windows-msvc $JDV_WIN_CRATES 2>&1 \
+            | tee "$RUNNER_TEMP/msvc-logs/build.log"
+      # No binary imports a C-runtime DLL. Run on every run, not only the artifact's. Nor does one import
+      # `sas.dll` (PA-86), which jdvd loads at run time by absolute path, so a
+      # host without it still starts. jdv-platform-win's source test `nothing_links_send_sas` is the Linux guard.
+      - name: import check (no C-runtime DLL, no sas.dll)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin.exe not found on the image' }
+          $exes = Get-ChildItem target\x86_64-pc-windows-msvc\release\*.exe
+          if (-not $exes) { throw 'no release .exe was built' }
+          $bad = 0
+          foreach ($exe in $exes) {
+            $out = & $dumpbin /nologo /imports $exe.FullName
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin failed on $($exe.Name)" }
+            $dlls = @($out | Select-String -Pattern '^\s+(\S+\.dll)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+            if ($dlls.Count -eq 0) { throw "no imports read from $($exe.Name)" } # fail closed
+            "$($exe.Name): $($dlls -join ' ')"
+            foreach ($d in $dlls) {
+              if ($d -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)') { "::error::$($exe.Name) imports $d"; $bad++ }
+              if ($d -match '^sas\.dll$') { "::error::$($exe.Name) imports $d"; $bad++ } # -match ignores case
+            }
+          }
+          if ($bad -gt 0) { exit 1 }
+      # The unit tests. `cargo test` runs no #[ignore] test, so a test marked
+      # #[ignore = "box: <reason>"] (needs the console session, a named desktop, SYSTEM, a service or the box's
+      # display) doesn't run here; never pass --ignored or --include-ignored until that class is known to pass here.
+      - name: cargo test (x86_64-pc-windows-msvc)
+        shell: bash
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2086
+          cargo test --locked --target x86_64-pc-windows-msvc $JDV_WIN_CRATES 2>&1 \
+            | tee "$RUNNER_TEMP/msvc-logs/test.log"
+      # A push to main saves after the build and the tests passed, under the key the restore
+      # computed, unless that exact key was restored. Never on a pull request or a dispatch.
+      - name: cargo cache save (main pushes only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      # The test log on failure, kept 7 days.
+      - name: failure log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msvc-failure-log
+          path: ${{ runner.temp }}/msvc-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+          overwrite: true
+      # The web bundle goes in the zip, since jdvd.exe is in it.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: env.ARTIFACT == 'true'
+        with:
+          node-version: "22"
+          token: "" # not the job token: its post step runs after the build, which can put anything on PATH
+      - name: web bundle
+        if: env.ARTIFACT == 'true'
+        working-directory: web
+        shell: bash
+        run: npm ci --ignore-scripts && npm run build
+      # jdv-win-msvc.zip (every release .exe the workspace builds, the web bundle under web/, SHA256SUMS
+      # listing every file) and its SHA-256 in jdv-win-msvc.zip.sha256.
+      - name: pack jdv-win-msvc
+        if: env.ARTIFACT == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'jdv-win-msvc'
+          $out = Join-Path $env:RUNNER_TEMP 'jdv-win-msvc-out'
+          New-Item -ItemType Directory -Force $stage, $out, (Join-Path $stage 'web') | Out-Null
+          Copy-Item target\x86_64-pc-windows-msvc\release\*.exe $stage
+          if (-not (Test-Path web\dist\index.html)) { throw 'web\dist has no index.html' }
+          Copy-Item web\dist\* (Join-Path $stage 'web') -Recurse
+          $sums = Get-ChildItem $stage -Recurse -File | Sort-Object FullName | ForEach-Object {
+            $rel = $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $rel"
+          }
+          [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS'), (($sums -join "`n") + "`n"))
+          $zip = Join-Path $out 'jdv-win-msvc.zip'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip)
+          $h = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$zip.sha256", "$h  jdv-win-msvc.zip`n")
+          Get-Content (Join-Path $stage 'SHA256SUMS')
+          "jdv-win-msvc.zip $((Get-Item $zip).Length) bytes, sha256 $h"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.ARTIFACT == 'true'
+        with:
+          name: jdv-win-msvc
+          path: |
+            ${{ runner.temp }}/jdv-win-msvc-out/jdv-win-msvc.zip
+            ${{ runner.temp }}/jdv-win-msvc-out/jdv-win-msvc.zip.sha256
+          retention-days: 2
+          if-no-files-found: error
+          compression-level: 0 # already a zip
+          overwrite: true
+
+  # The Windows probe, unchanged, on windows-2025, built for msvc and for gnu, each run as the job's user (no
+  # arguments, --relaunch console default, --relaunch console winlogon); then a second step (a LocalSystem service
+  # created to relaunch it); the gnu and msvc lines compared. It prints its lines for a person to read. Only a failed
+  # build fails the job: a FAIL line, a missing or empty output file and a gnu/msvc difference are printed, never
+  # failed on. Dispatch only, never on a pull request.
+  probe:
+    name: probe
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'probe'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1 branch
+        with:
+          targets: x86_64-pc-windows-msvc, x86_64-pc-windows-gnu
+      - name: build jdv-win-probe (msvc, gnu)
+        shell: bash
+        run: |
+          cargo build --release --locked -p jdv-win-probe --target x86_64-pc-windows-msvc
+          cargo build --release --locked -p jdv-win-probe --target x86_64-pc-windows-gnu
+      - name: PA-83 and PA-90
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = Join-Path $env:RUNNER_TEMP 'probe-lines'
+          New-Item -ItemType Directory -Force $lines | Out-Null
+          "user $env:USERNAME, session $((Get-Process -Id $PID).SessionId)"
+          $cases = @(@{ n = 'plain'; a = @() },
+                     @{ n = 'console-default'; a = @('--relaunch', 'console', 'default') },
+                     @{ n = 'console-winlogon'; a = @('--relaunch', 'console', 'winlogon') })
+          foreach ($t in 'msvc', 'gnu') {
+            $exe = (Resolve-Path "target\x86_64-pc-windows-$t\release\jdv-win-probe.exe").Path
+            foreach ($c in $cases) {
+              $f = Join-Path $lines "$t-$($c.n).txt"
+              & $exe @($c.a) | Out-File -Encoding ascii $f
+              "== $t $($c.n): exit $LASTEXITCODE"
+              Get-Content $f
+            }
+            # PA-83's second step: whether a LocalSystem service can be created and can relaunch the probe. The
+            # probe isn't a service, so the control manager reports a start time-out; its output file is the result.
+            $f = Join-Path $lines "$t-service.txt"
+            $name = "jdvprobe-hosted-$t"
+            try {
+              New-Service -Name $name -StartupType Manual `
+                -BinaryPathName "`"$env:ComSpec`" /c `"`"$exe`" --relaunch console default > `"$f`" 2>&1`"" | Out-Null
+              "== $t service: created"
+              try { Start-Service -Name $name } catch { "== $t service start: $($_.Exception.Message)" }
+              for ($i = 0; $i -lt 60 -and -not ((Test-Path $f) -and (Get-Item $f).Length -gt 0)); $i++) { Start-Sleep 2 }
+              Start-Sleep 5
+              if (Test-Path $f) { Get-Content $f } else { "== $t service: no output" }
+            } catch {
+              "== $t service: not created: $($_.Exception.Message)"
+            } finally {
+              & sc.exe delete $name | Out-Null
+            }
+          }
+          # PA-90: the msvc lines are the ones that count; a difference is recorded, not failed on.
+          foreach ($c in @($cases.n) + 'service') {
+            $m = Join-Path $lines "msvc-$c.txt"; $g = Join-Path $lines "gnu-$c.txt"
+            if (-not ((Test-Path $m) -and (Test-Path $g))) { "== PA-90 $c missing"; continue }
+            $ml = @(Get-Content $m); $gl = @(Get-Content $g)
+            if ($ml.Count -eq 0 -or $gl.Count -eq 0) { "== PA-90 $c empty: msvc $($ml.Count) lines, gnu $($gl.Count)"; continue }
+            $d = @(Compare-Object $ml $gl)
+            if ($d.Count -eq 0) { "== PA-90 $c same" } else { "== PA-90 $c differs"; $d | Format-Table -AutoSize | Out-String -Width 400 }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: probe-lines
+          path: ${{ runner.temp }}/probe-lines/
+          retention-days: 7
+          if-no-files-found: ignore

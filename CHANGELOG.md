@@ -1,0 +1,117 @@
+# Changelog
+
+All notable changes to JollyDV are listed here. To install it, see
+[docs/INSTALL.md](docs/INSTALL.md). To use it, see [docs/USER-GUIDE.md](docs/USER-GUIDE.md).
+
+## v0.2.0-beta.2 (unreleased)
+
+### Linux
+
+- If you edited `/etc/pam.d/jdv` or `/etc/X11/jdv-dummy.conf`, dpkg asks about that file on the upgrade: only the
+  comments the package ships in it changed. Answer `N` (keep your version) at dpkg's prompt, which is the default.
+
+## v0.2.0-beta.1 (unreleased)
+
+The first published release, a beta: not yet for production use. v0.2.0 follows the security reviews. It adds
+sound, WebTransport and a file-transfer quota on Linux, renames the package to `jollydv`, and brings a preview of a
+Windows Server host.
+
+### Linux
+
+- **The package is now `jollydv`.** Install with `sudo apt install ./jollydv_0.2.0-beta.1_amd64.deb`. To upgrade a `jdv`
+  install, install both files of the release, `jollydv` and the transitional `jdv`, in one apt run; see "Upgrading
+  from the `jdv` package" in [docs/INSTALL.md](docs/INSTALL.md). Do not install `jollydv` alone over `jdv`. The
+  binaries, paths, the service and the `jdv` command keep their names in this release.
+- **Sound.** The desktop's sound plays in the browser, in Chrome and Firefox. It works with the stock Xfce desktop's
+  sound, tested with PipeWire's pulse server (`pipewire-pulse`) on a clean install and with PulseAudio. `--audio off`
+  turns it off for the host.
+  Known limitations: sound follows the picture by roughly 0.1 to 0.2 s; JollyDV's sync target isn't met yet. On a
+  host that uses PipeWire, installing JollyDV also installs PulseAudio, through the Xfce desktop packages, so two
+  sound servers are installed; JollyDV uses whichever answers. A fix is planned.
+- **WebTransport, off by default.** `--webtransport on` adds a second transport over UDP 8443 for Chrome and
+  Firefox. Safari stays on WebSocket, and the page falls back to WebSocket when UDP is blocked.
+  Its security review isn't done yet: turn it on only for testing. Known limitations: on lossy links it is slower
+  than WebSocket at the 95th percentile, and on very lossy links (about 200 ms with 3% loss) it may not start a
+  picture at all. Use WebSocket, the default.
+- **A file-transfer quota per session**, set with `--file-quota-transfers` and `--file-quota-gib`. A refused
+  transfer says when to try again, and the host always keeps its last 1 GiB of disk free.
+- **A sign-in belongs to the account's name and its uid**, so an account re-created with the same name can't reach
+  the old account's desktop.
+- The web client's own text says JollyDV.
+
+### Windows Server (preview)
+
+A preview of a Windows host: one browser at a time attaches to the machine's console. Read "JollyDV for Windows"
+in [docs/INSTALL.md](docs/INSTALL.md) before you install it.
+
+- **Unsigned.** The zip, `jollydv_0.2.0-beta.1_windows-x64-preview.zip`, carries no signature. Check it against
+  `SHA256SUMS` from the release. Windows and PowerShell warn about unsigned code, and execution policies of
+  Restricted or AllSigned refuse the installer.
+- **Windows Server 2025 with Desktop Experience, x64, is the only supported host.** The installer stops on Server
+  Core and on older builds. Windows 11 (24H2 and later) is not known to be broken, but it is untested; Smart App
+  Control blocks unsigned code there.
+- **Chrome.** A Windows host is tested in Chrome; Edge (Chromium) is expected to work but not tested in this
+  pre-release. The preview streams H.264 only, and JollyDV gives Firefox VP9, so Firefox can't show a Windows desktop.
+  Safari is untested.
+- **H.264 needs OpenH264.** Answer Yes to the installer's OpenH264 question (the default is No). Without it the
+  host has no video codec and the browser shows no picture. Cisco's patent cover excludes paid use.
+- **The logon, lock and UAC screens.** You sign in to JollyDV with a local account in the Administrators group,
+  then to Windows through the streamed logon screen. The page sends Ctrl+Alt+Del. Lock screens and UAC prompts are
+  shown and take input. Domain accounts are untested; Microsoft and Entra ID accounts are not supported; change an
+  expired password outside JollyDV.
+- **Lock on leave**, on by default: when the client leaves, the console is locked if it can then be unlocked
+  through the stream. `--lock-on-leave off` turns it off. A client that leaves at the Ctrl+Alt+Del screen or with a
+  UAC prompt up may leave the console unlocked.
+- **The console's own resolution.** A host without a GPU runs at 800 x 600 unless you opt in to the virtual display
+  driver, which the installer adds only on request and which means trusting its publisher's driver packages. The
+  browser scales the picture; resizing the window doesn't resize the desktop.
+- **Text clipboard and file transfer** work. There is no sound and no WebTransport on a Windows host, no text input
+  method (IME) path, and one connection at a time: a new one takes over.
+- **A restart or an upgrade of the service ends the session.**
+
+## v0.1.0 (unreleased)
+
+The first release: a self-hosted remote desktop for Ubuntu 24.04. The machine serves the browser client and
+streams the desktop to it directly.
+
+- **Install from a `.deb`.** One package on Ubuntu 24.04 (amd64) installs the server, the desktop (Xorg and XFCE)
+  and a systemd service. See [docs/INSTALL.md](docs/INSTALL.md).
+- **Sign in with a system account.** The first sign-in starts the user's desktop. Each user has one desktop, and
+  a second sign-in by the same user takes it over.
+- **Chrome and Firefox.** The browser picks the video codec by a real test decode: H.264 when it works, VP9
+  otherwise. Safari is untested in this release.
+- **Optional H.264 through OpenH264.** The package never bundles it. If the administrator says yes at install,
+  the package fetches Cisco's prebuilt binary and checks its hash. Without it, browsers get VP9.
+- **A real login session for each desktop.** Apps that need one, such as Ubuntu's Firefox (a snap), start in a JollyDV
+  desktop, and logging out of XFCE ends the JollyDV session.
+- **Resize.** Resizing the browser window resizes the desktop.
+- **Copy and paste of text** in both directions.
+- **Reconnect.** When the link drops, the page says so, retries and resumes the same desktop.
+- **File transfer** in both directions, through a shared folder in the user's home.
+- **Your own certificate.** jdvd makes a self-signed certificate on first start, and browsers warn about it. A
+  certificate for the machine's DNS name replaces it with two flags.
+- **Administration with the `jdv` command.** `jdv status`, `jdv session list` and `jdv session close <id>` work over a
+  root-only control socket.
+- **Source for the running server** at `/source`.
+
+Known limitations are listed in [docs/INSTALL.md](docs/INSTALL.md): sign-in with local system accounts only,
+XFCE only, and a restart or upgrade of jdvd ends every session.
+
+## Roadmap
+
+What comes next, in no fixed order:
+
+- **The Windows host beyond the preview**, after v0.2.0: sound; VP9, so Firefox can show a Windows desktop (the
+  preview streams H.264 only); a signed build; and WebTransport.
+- **The binaries, paths and service named `jollydv`**, with the old names kept for one release.
+- **Multiple monitors** on Linux, through the dummy display driver.
+- **Several desktops per Linux user** (multi-session), and capture of the physical console.
+- **WebTransport by default**, and a native desktop client built on QUIC.
+- **Image clipboard** and **microphone** on Linux.
+- **Safari** on macOS and iOS.
+- **A broker or gateway**, and **OIDC** sign-in.
+- **A built-in ACME client**, so the certificate renews itself.
+- **A test run on Windows Server 2022.**
+
+Out of scope for now: Wayland, GPU encoding, USB redirection, smart cards, printing, webcams, gamepads and
+a macOS host.

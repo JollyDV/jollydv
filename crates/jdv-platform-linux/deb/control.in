@@ -1,0 +1,17 @@
+Package: jollydv
+Version: @VERSION@
+Architecture: amd64
+Section: x11
+Priority: optional
+Maintainer: JollyDV <philljolly@users.noreply.github.com>
+Depends: @DEPENDS@
+Recommends: firefox, pipewire-pulse | pulseaudio
+Breaks: jdv (<< 0.2.0~)
+Replaces: jdv (<< 0.2.0~)
+Homepage: @HOMEPAGE@
+Description: remote desktop server for web browsers
+ In JollyDV, jdvd serves Xfce desktop sessions on this machine to a
+ web browser. Users sign in with a system account
+ through PAM and get their own virtual X display, streamed as VP9 (or
+ H.264 if the optional Cisco OpenH264 library is installed).
+ Sound needs a PulseAudio-compatible sound service on this machine.

@@ -1,0 +1,8 @@
+{
+  "cbor_b64": "o2dkZXNrdG9wZnNlY3VyZWdjYXB0dXJlYm9rY3Nhc2ljb25maXJtZWQ=",
+  "value": {
+    "desktop": "secure",
+    "capture": "ok",
+    "sas": "confirmed"
+  }
+}

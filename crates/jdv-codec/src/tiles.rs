@@ -1,0 +1,296 @@
+//! 64×64 tile grid over damage rectangles and the flat/text vs photographic classifier
+//! of each tile. Thresholds are compiled-in defaults.
+
+/// Tile edge length in pixels.
+pub const TILE: u32 = 64;
+/// A tile with at most this many distinct colours is flat or text.
+pub const FLAT_MAX_COLOURS: usize = 16;
+/// A tile with more distinct colours than this is photographic.
+pub const TEXT_MAX_COLOURS: usize = 256;
+/// Neighbour channel difference above this makes a pixel an edge pixel.
+pub const EDGE_DIFF: u8 = 32;
+/// Edge pixels must exceed this percentage of the tile's pixels to count as text.
+pub const EDGE_PERCENT: usize = 20;
+
+/// A pixel rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Tile class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileClass {
+    Flat,
+    Text,
+    Photographic,
+}
+
+impl TileClass {
+    pub fn is_photographic(self) -> bool {
+        self == TileClass::Photographic
+    }
+}
+
+/// The distinct tiles (clipped to the frame) touched by the damage rectangles,
+/// in row-major order. Each tile rect is at most 64×64.
+pub fn tiles_for_damage(damage: &[Rect], width: u32, height: u32) -> Vec<Rect> {
+    let cols = width.div_ceil(TILE) as usize;
+    let rows = height.div_ceil(TILE) as usize;
+    let mut hit = vec![false; cols * rows];
+    for r in damage {
+        if r.w == 0 || r.h == 0 || r.x >= width || r.y >= height {
+            continue;
+        }
+        let x1 = r.x.saturating_add(r.w).min(width);
+        let y1 = r.y.saturating_add(r.h).min(height);
+        for ty in (r.y / TILE)..y1.div_ceil(TILE) {
+            for tx in (r.x / TILE)..x1.div_ceil(TILE) {
+                hit[ty as usize * cols + tx as usize] = true;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, h) in hit.iter().enumerate() {
+        if *h {
+            let (tx, ty) = ((i % cols) as u32, (i / cols) as u32);
+            out.push(Rect {
+                x: tx * TILE,
+                y: ty * TILE,
+                w: TILE.min(width - tx * TILE),
+                h: TILE.min(height - ty * TILE),
+            });
+        }
+    }
+    out
+}
+
+/// Classify one tile of a BGRA frame (`stride` in bytes). The tile must lie inside `frame`.
+pub fn classify(frame: &[u8], stride: usize, t: Rect) -> TileClass {
+    let (w, h) = (t.w as usize, t.h as usize);
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let o = (t.y as usize + y) * stride + (t.x as usize + x) * 4;
+        [frame[o], frame[o + 1], frame[o + 2], frame[o + 3]]
+    };
+
+    // Distinct colours (alpha ignored) in a small open-addressing set, bailing past the text limit.
+    const SLOTS: usize = 1024;
+    const EMPTY: u32 = u32::MAX;
+    let mut set = [EMPTY; SLOTS];
+    let mut distinct = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            let p = px(x, y);
+            let c = u32::from_le_bytes([p[0], p[1], p[2], 0]);
+            let mut i = (c.wrapping_mul(0x9E37_79B1) >> 22) as usize;
+            loop {
+                if set[i] == c {
+                    break;
+                }
+                if set[i] == EMPTY {
+                    set[i] = c;
+                    distinct += 1;
+                    break;
+                }
+                i = (i + 1) % SLOTS;
+            }
+            if distinct > TEXT_MAX_COLOURS {
+                return TileClass::Photographic;
+            }
+        }
+    }
+    if distinct <= FLAT_MAX_COLOURS {
+        return TileClass::Flat;
+    }
+
+    let mut edges = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            let p = px(x, y);
+            let differs = |q: [u8; 4]| (0..3).any(|k| p[k].abs_diff(q[k]) > EDGE_DIFF);
+            if (x + 1 < w && differs(px(x + 1, y))) || (y + 1 < h && differs(px(x, y + 1))) {
+                edges += 1;
+            }
+        }
+    }
+    if edges * 100 > EDGE_PERCENT * w * h {
+        TileClass::Text
+    } else {
+        TileClass::Photographic
+    }
+}
+
+/// Tile and classify the damage of a BGRA frame.
+pub fn classify_damage(
+    frame: &[u8],
+    stride: usize,
+    width: u32,
+    height: u32,
+    damage: &[Rect],
+) -> Vec<(Rect, TileClass)> {
+    tiles_for_damage(damage, width, height)
+        .into_iter()
+        .map(|t| (t, classify(frame, stride, t)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: Rect = Rect {
+        x: 0,
+        y: 0,
+        w: 64,
+        h: 64,
+    };
+
+    fn build(f: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(64 * 64 * 4);
+        for y in 0..64 {
+            for x in 0..64 {
+                let c = f(x, y);
+                v.extend_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn grid_covers_and_clips_damage() {
+        let d = [Rect {
+            x: 60,
+            y: 60,
+            w: 10,
+            h: 10,
+        }];
+        let t = tiles_for_damage(&d, 100, 100);
+        assert_eq!(t.len(), 4);
+        assert_eq!(
+            t[3],
+            Rect {
+                x: 64,
+                y: 64,
+                w: 36,
+                h: 36
+            }
+        );
+        // overlapping rects do not duplicate tiles; out-of-frame ignored
+        let d = [
+            Rect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 10,
+            },
+            Rect {
+                x: 5,
+                y: 5,
+                w: 10,
+                h: 10,
+            },
+            Rect {
+                x: 500,
+                y: 0,
+                w: 5,
+                h: 5,
+            },
+        ];
+        assert_eq!(tiles_for_damage(&d, 100, 100).len(), 1);
+    }
+
+    #[test]
+    fn one_colour_is_flat() {
+        let f = build(|_, _| [10, 20, 30]);
+        assert_eq!(classify(&f, 256, FULL), TileClass::Flat);
+    }
+
+    #[test]
+    fn sixteen_colours_flat_seventeen_not() {
+        // Gentle steps (no edges): 16 colours flat; 17 smooth colours are photographic.
+        let f16 = build(|x, _| [(x / 4) as u8, 0, 0]);
+        assert_eq!(classify(&f16, 256, FULL), TileClass::Flat);
+        let f17 = build(|x, _| [(x * 17 / 64) as u8, 0, 0]);
+        assert_eq!(classify(&f17, 256, FULL), TileClass::Photographic);
+    }
+
+    #[test]
+    fn checkerboard_with_many_colours_is_text() {
+        // 32 colours, high contrast on every neighbour: edge density ~100%.
+        let f = build(|x, y| {
+            let hi = (x + y).is_multiple_of(2);
+            [if hi { 255 } else { 0 }, (x / 2) as u8, 0]
+        });
+        assert_eq!(classify(&f, 256, FULL), TileClass::Text);
+    }
+
+    #[test]
+    fn smooth_gradient_is_photographic() {
+        let f = build(|x, y| [(x * 4) as u8, (y * 4) as u8, 0]);
+        assert_eq!(classify(&f, 256, FULL), TileClass::Photographic);
+    }
+
+    #[test]
+    fn more_than_256_colours_is_photographic_even_with_edges() {
+        let f = build(|x, y| {
+            let n = (y * 64 + x) as u32;
+            [
+                (n & 0xff) as u8 ^ if (x + y).is_multiple_of(2) { 255 } else { 0 },
+                ((n >> 8) as u8).wrapping_mul(40),
+                7,
+            ]
+        });
+        assert_eq!(classify(&f, 256, FULL), TileClass::Photographic);
+    }
+
+    #[test]
+    fn edge_threshold_is_twenty_percent() {
+        // Vertical stripes of width k: edge pixels are the last of each stripe (diff 255 to the next).
+        // Width 4 -> 25% edges (> 20%) is text; width 6 -> ~17% is photographic. Use >16 colours
+        // via a faint blue ramp (diff < 32) so the flat rule does not apply.
+        let stripes = |k: usize| {
+            build(move |x, y| {
+                [
+                    if (x / k).is_multiple_of(2) { 0 } else { 255 },
+                    0,
+                    (y / 4) as u8,
+                ]
+            })
+        };
+        assert_eq!(classify(&stripes(4), 256, FULL), TileClass::Text);
+        assert_eq!(classify(&stripes(6), 256, FULL), TileClass::Photographic);
+    }
+
+    #[test]
+    fn bench_1080p_full_damage_under_10ms() {
+        let (w, h) = (1920usize, 1080usize);
+        let mut frame = vec![0u8; w * h * 4];
+        for (i, b) in frame.iter_mut().enumerate() {
+            *b = (i.wrapping_mul(2654435761) >> 13) as u8; // noisy: worst-ish case
+        }
+        let damage = [Rect {
+            x: 0,
+            y: 0,
+            w: w as u32,
+            h: h as u32,
+        }];
+        // The fastest of five runs: a shared CI runner only ever adds time, so the minimum still shows
+        // whether classification fits the bound, without one noisy run failing main (21 Nov, 12.97 ms).
+        let mut ms = f64::INFINITY;
+        let mut r = Vec::new();
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            r = classify_damage(&frame, w * 4, w as u32, h as u32, &damage);
+            ms = ms.min(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!(
+            "classify 1080p full-frame damage: {ms:.2} ms best of 5 ({} tiles)",
+            r.len()
+        );
+        assert_eq!(r.len(), 30 * 17);
+        assert!(ms <= 10.0, "took {ms:.2} ms");
+    }
+}

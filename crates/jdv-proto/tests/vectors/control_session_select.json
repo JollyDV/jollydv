@@ -1,0 +1,8 @@
+{
+  "cbor_b64": "o2Ryb2xlZW93bmVyZGtpbmRnY29uc29sZWdzZXNzaW9uY3MxCg==",
+  "value": {
+    "kind": "console",
+    "role": "owner",
+    "session": "s1\n"
+  }
+}

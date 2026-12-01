@@ -1,0 +1,36 @@
+[package]
+name = "jdv-capture"
+description = "Thin wrappers over the vendored capture organs (X11, DXGI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest = "1.12.0"
+
+# PulseAudio client for the audio path; links the system libpulse (libpulse-dev).
+[target.'cfg(target_os = "linux")'.dependencies]
+libpulse-binding = "2"
+# CLOCK_MONOTONIC for the chunks' times, as jdv-agent and jdvd read it.
+rustix = { version = "1", default-features = false, features = ["std", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+x11rb = { version = "0.14.0", features = ["shm", "damage", "xfixes"] }
+
+# Only the features holding the Win32 calls `dxgi::{device, frame, shape}` make.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",           # device (HMODULE; DXGI_OUTPUT_DESC's RECT); frame (RECT); shape (POINT)
+    "Win32_Graphics_Direct3D",    # device (D3D_DRIVER_TYPE_UNKNOWN)
+    "Win32_Graphics_Direct3D11",  # device (D3D11CreateDevice); frame (the staging texture and its map)
+    "Win32_Graphics_Dxgi",        # device (the factory, the adapters, the outputs, DuplicateOutput); frame, shape
+    "Win32_Graphics_Dxgi_Common", # device (DXGI_OUTDUPL_DESC's mode); frame (the image's format)
+    "Win32_Graphics_Gdi",         # device (DXGI_OUTPUT_DESC's HMONITOR)
+] }

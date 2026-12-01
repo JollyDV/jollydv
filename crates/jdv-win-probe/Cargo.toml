@@ -1,0 +1,19 @@
+[package]
+name = "jdv-win-probe"
+description = "The Windows session, capture and input probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "jdv-win-probe"
+path = "src/main.rs"
+
+[dependencies]
+jdv-platform-win = { path = "../jdv-platform-win" }
+
+[lints]
+workspace = true
