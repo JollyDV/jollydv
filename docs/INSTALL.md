@@ -34,6 +34,16 @@ sudo add-apt-repository universe
 sudo apt update
 ```
 
+If the install stops with an error from `firefox`, the browser the package recommends, apt could not fetch
+Firefox from the Snap Store (on Ubuntu, the `firefox` package installs a snap). The JollyDV server doesn't need
+a local browser. Install without the recommended packages instead:
+
+```sh
+sudo apt install --no-install-recommends ./jollydv_<version>_amd64.deb
+```
+
+or retry the plain install later. `dpkg -l jollydv` shows `ii` once the package is set up.
+
 The package pulls in, from its control file:
 
 - Xorg's core server and its dummy video driver (`xserver-xorg-core`, `xserver-xorg-video-dummy`), and
