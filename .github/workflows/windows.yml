@@ -155,7 +155,7 @@ jobs:
       # A push to main saves after the build and the tests passed, under the key the restore
       # computed, unless that exact key was restored. Never on a pull request or a dispatch.
       - name: cargo cache save (main pushes only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

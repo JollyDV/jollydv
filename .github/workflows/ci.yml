@@ -243,11 +243,11 @@ jobs:
       - name: "[rust] cache week (ISO)"
         id: week
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-      - name: "[rust] Rust cache (saved from main pushes only)"
+      - name: "[rust] Rust cache (saved from default-branch pushes only)"
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v0-rust-${{ steps.week.outputs.week }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       # jdv-codec links the system libvpx (vpx-encode, ffi-generate runs bindgen); ubuntu-24.04 has neither header nor lib.
       # xauth: the jdv-agent real-binary test starts Xvfb with a cookie.
       - name: "[rust] system libvpx"
