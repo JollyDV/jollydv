@@ -37,3 +37,8 @@ Out of scope: the host's own configuration (its accounts, PAM modules, policies 
 - Allow the port only from the networks that need it, with a firewall or a VPN; on Windows, also give the installer those addresses with `-RemoteAddress`.
 - Don't expose `jdvd` directly to the internet.
 - On Windows, set the machine's own inactivity lock as well.
+
+## Contact
+
+For anything that isn't a security report, write to jdv@jolly.pub. Don't send vulnerability details by e-mail:
+use private vulnerability reporting, as above.

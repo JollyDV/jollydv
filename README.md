@@ -96,6 +96,11 @@ roadmap in the [changelog](CHANGELOG.md).
 - [Contributing](CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
 
+## Contact
+
+For questions about JollyDV, write to jdv@jolly.pub. Report bugs and feature requests in the issue tracker.
+Report a security vulnerability privately, never by e-mail or in a public issue: see [SECURITY.md](SECURITY.md).
+
 ## Licence
 
 JollyDV is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

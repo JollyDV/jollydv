@@ -66,3 +66,8 @@ crates/jdv-platform-linux/src/worker_args.rs email
 # The protocol's golden CBOR vectors: binary by design, so a person reads each one in review. The scan still reads
 # them byte by byte for every other kind.
 crates/jdv-proto/tests/vectors/*.cbor binary
+
+# The project's public contact address, which README.md and SECURITY.md give: a project address, not anyone's
+# personal one.
+README.md email
+SECURITY.md email
