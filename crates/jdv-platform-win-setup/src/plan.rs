@@ -623,9 +623,10 @@ impl Outcome {
 /// virtual display off instead ([`vdd_off`]). So does a failed `ReconfigureService` on an Off-to-
 /// `trust` list (#1835): the manifest recorded no `trust` when the list began, and the driver's
 /// steps ran before it, after `AddTrust` or, the certificate found there, without it. On a list that began under
-/// `trust` (kept, or a re-pin) and on a plain upgrade that failure removes nothing. In any other list a failed
-/// settings removal is still followed by the list's certificate removal; and a list that keeps the manifest ends
-/// failed.
+/// `trust` (kept, or a re-pin) and on a plain upgrade that failure removes nothing. Any other failure of an upgrade
+/// or reconfigure after its stop starts the service again, the cause saying whether that worked. In any other list
+/// a failed settings removal is still followed by the list's certificate removal; and a list that keeps the manifest
+/// ends failed.
 #[rustfmt::skip]
 pub fn run(steps: &[Step], sys: &mut dyn System, manifest: &mut Manifest) -> Outcome {
     let path = steps.iter().find_map(|s| match s {
@@ -642,6 +643,7 @@ fn run_at(steps: &[Step], sys: &mut dyn System, manifest: &mut Manifest, path: S
     let (mut live, mut restart) = (!first && !path.is_empty(), false); // whether the manifest is on disk
     // The choice recorded as the list begins: the last record, as `upgrade_from` reads it; none is Off.
     let was_trust = manifest.records.iter().rev().find_map(|r| if let Record::Vdd { trust, .. } = r { Some(*trust) } else { None }).unwrap_or(false);
+    let reconfigures = steps.iter().any(|s| matches!(s, Step::ReconfigureService { .. })); // an upgrade or reconfigure
     for (i, step) in steps.iter().enumerate() {
         let fail = |e: SystemError| format!("{step}: {e}");
         let Err(mut cause) = apply(sys, step, manifest, live.then_some(path.as_str())).map_err(fail).and_then(|d| {
@@ -668,8 +670,16 @@ fn run_at(steps: &[Step], sys: &mut dyn System, manifest: &mut Manifest, path: S
                 .filter(|s| live || !matches!(s, Step::DeleteManifest { .. } | Step::KeepManifest { .. })).collect();
             // Unread, the rollback ends by keeping the manifest, and the cause says what that leaves.
             if let (Some(Step::KeepManifest { .. }), Outcome::Failed(kept)) = (back.last(), run(&back, sys, manifest)) { cause = format!("{cause}; {kept}"); }
-        } else if (vdd || new_trust) && steps.iter().any(|s| matches!(s, Step::ReconfigureService { .. })) {
+        } else if (vdd || new_trust) && reconfigures {
             cause = vdd_off(sys, manifest, &path, steps.contains(&Step::StopService), cause);
+        } else if reconfigures && steps[..i].contains(&Step::StopService) && step != &Step::StartService {
+            // Any other failed step of an upgrade or reconfigure, after the stop: the service is started again, as
+            // the list's own last step would have, so a failed run doesn't leave jdvd down.
+            match run_at(&[Step::StartService], sys, manifest, path.clone()) {
+                Outcome::Failed(also) => cause = format!("{cause}; {also}"),
+                // The list stopped part way, an upgrade's files among it: a run again finishes it.
+                _ => cause.push_str("; the service is started again; run the install again to finish"),
+            }
         } else if matches!(step, Step::RemoveVddSettings) {
             // #1712: settings that can't be removed, a file in use among them, don't keep the trust
             // grant. The list's certificate removal still runs; the settings stay recorded, and the run fails here.

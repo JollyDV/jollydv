@@ -125,8 +125,8 @@ fn an_upgrade_keeps_the_service_stops_first_and_deletes_a_file_the_new_build_lac
 }
 
 /// An upgrade sets the SID type after the reconfigure, before the start; so does a reconfigure that changes
-/// nothing else, on a service installed before its SID type was set. A failure there stops the run with the service
-/// stopped, as a failed reconfigure does, and a run again sets it.
+/// nothing else, on a service installed before its SID type was set. A failure there stops the run and starts the
+/// service again, as a failed reconfigure does, and a run again sets it.
 #[test]
 #[rustfmt::skip]
 fn an_upgrade_and_a_reconfigure_set_the_sid_type_before_the_start() {
@@ -146,7 +146,42 @@ fn an_upgrade_and_a_reconfigure_set_the_sid_type_before_the_start() {
         (outcome, f.machine.service_sid, f.machine.service.expect("the service").running)
     };
     assert_eq!(run(false), (Outcome::Done, true, true));
-    assert!(matches!(run(true), (Outcome::Failed(c), false, false) if c.contains("SID type") && c.contains("scripted")));
+    assert!(matches!(run(true), (Outcome::Failed(c), false, true) if c.contains("SID type") && c.contains("scripted")));
+}
+
+/// A step of an upgrade or reconfigure that fails after the stop starts the service again, and the cause says so; a
+/// start that fails too is named after the step's own failure. A failed stop starts nothing.
+#[test]
+#[rustfmt::skip]
+fn a_failed_upgrade_or_reconfigure_starts_the_service_again() {
+    let run = |version: &str, fail: &[fn(&Call) -> bool]| {
+        let mut m = machine(off());
+        m.ship_vdd(SRC);
+        m.ship_vdd(DIR);
+        let mut f = Fake::new(m);
+        let obs = plan::observe(&mut f, SRC).expect("observe");
+        let mut manifest = obs.manifest.clone().expect("a manifest");
+        let s = plan::upgrade(&obs, &manifest, &Options { jdvd_args: Some("--max-fps 30".into()), ..opts(version) }).expect("a plan");
+        fail.iter().for_each(|hit| f.fail(*hit, SystemError("scripted".into())));
+        let outcome = plan::run(&s, &mut f, &mut manifest);
+        let steps = f.steps();
+        (outcome, f.machine.service.expect("the service").running, steps)
+    };
+    const RULE: fn(&Call) -> bool = |c| matches!(c, Call::Step(Step::UpdateRule { .. }));
+    const WRITE: fn(&Call) -> bool = |c| matches!(c, Call::Step(Step::WriteFile { .. }));
+    const START: fn(&Call) -> bool = |c| c == &Call::Step(Step::StartService);
+    const STOP: fn(&Call) -> bool = |c| c == &Call::Step(Step::StopService);
+    for (version, hit) in [("0.1.0", RULE), ("0.2.0", WRITE), ("0.2.0", RULE)] {
+        let (outcome, running, _) = run(version, &[hit]);
+        assert!(matches!(&outcome, Outcome::Failed(c) if c.contains("scripted") && c.ends_with("; the service is started again; run the install again to finish")), "{outcome:?}");
+        assert!(running, "{version}");
+    }
+    let (outcome, running, _) = run("0.1.0", &[RULE, START]);
+    assert!(matches!(&outcome, Outcome::Failed(c) if c.matches("scripted").count() == 2 && c.contains("start service")), "{outcome:?}");
+    assert!(!running);
+    let (outcome, _, steps) = run("0.1.0", &[STOP]);
+    assert!(matches!(&outcome, Outcome::Failed(c) if c.matches("scripted").count() == 1), "{outcome:?}");
+    assert!(!steps.contains(&Step::StartService), "{steps:?}");
 }
 
 #[test]
@@ -446,11 +481,11 @@ mod virtual_display {
         assert!(after.trusted_publisher.contains(SIGNER_THUMBPRINT) && after.service == old);
         assert_eq!(rest(after), rest(found));
         // Every other list fails as before: a re-pin under a kept `trust`, a kept `trust` with nothing redone, a
-        // plain upgrade. Nothing is removed, the records stay, and the service is left stopped on its old command line.
+        // plain upgrade. Nothing is removed, the records stay, and the service runs again on its old command line.
         for (m, version, kept) in [(repinned(cert(SIGNER_THUMBPRINT, true)), "0.1.0", true), (trusted(), "0.2.0", true), (shipped(), "0.2.0", false)] {
             let (after, _, records, outcome) = ran(m.clone(), &choice(version, None), &[], &[RECONFIGURE]);
             assert!(failed(&outcome, 1, false) && outcome.code() == 1, "{outcome:?}");
-            assert_eq!(after.service, Some(Service { command_line: line(kept), running: false }));
+            assert_eq!(after.service, Some(Service { command_line: line(kept), running: true }));
             assert_eq!((records.len(), records.contains(&pinned()), after.is_dir(SETTINGS_DIR)), (if kept { 6 } else { 0 }, kept, kept), "{records:?}");
             assert_eq!((&after.devices, &after.packages, &after.trusted_publisher), (&m.devices, &m.packages, &m.trusted_publisher));
         }
