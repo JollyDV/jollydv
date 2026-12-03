@@ -99,19 +99,4 @@ XFCE only, and a restart or upgrade of jdvd ends every session.
 
 ## Roadmap
 
-What comes next, in no fixed order:
-
-- **The Windows host beyond the preview**, after v0.2.0: sound; VP9, so Firefox can show a Windows desktop (the
-  preview streams H.264 only); a signed build; and WebTransport.
-- **The binaries, paths and service named `jollydv`**, with the old names kept for one release.
-- **Multiple monitors** on Linux, through the dummy display driver.
-- **Several desktops per Linux user** (multi-session), and capture of the physical console.
-- **WebTransport by default**, and a native desktop client built on QUIC.
-- **Image clipboard** and **microphone** on Linux.
-- **Safari** on macOS and iOS.
-- **A broker or gateway**, and **OIDC** sign-in.
-- **A built-in ACME client**, so the certificate renews itself.
-- **A test run on Windows Server 2022.**
-
-Out of scope for now: Wayland, GPU encoding, USB redirection, smart cards, printing, webcams, gamepads and
-a macOS host.
+What comes next is in [ROADMAP.md](ROADMAP.md).
