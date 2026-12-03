@@ -204,15 +204,25 @@ A change takes effect when `jdvd` restarts, and **a restart ends every session**
 | `--clipboard on\|off` | Relays clipboard text both ways. `off` relays none. See [File transfer limits](#file-transfer-limits). | `on` |
 | `--file-quota-transfers N` | Transfers each session may make per rolling hour, 1 to 10000. See [File transfer limits](#file-transfer-limits). | `1000` |
 | `--file-quota-gib N` | GiB each session may offer per rolling hour, 1 to 1024. | `16` |
+| `--audio on\|off` | Sends the desktop's sound to the browser. It adds up to 96 kbit/s beside the bitrate ceiling. See [Sound](#sound). | `on` |
 | `--webtransport on\|off` | Adds a second transport over UDP on the same port number. Linux only. See [WebTransport](#webtransport). | `off` |
 | `--tls-cert PATH` | PEM certificate. Needs `--tls-key` as well. | A self-signed pair |
 | `--tls-key PATH` | PEM private key. Needs `--tls-cert` as well. | A self-signed pair |
 | `--openh264-path PATH` | Where `jdvd` looks for the H.264 library. Leave it alone: the agent uses the fixed path `/usr/lib/jdv/libopenh264.so`. | `/usr/lib/jdv/libopenh264.so` |
 | `--web-dir DIR` | The web bundle. | The unit passes `/usr/share/jdv/web`. |
+| `--session-worker-path PATH` | Each session's worker program. It must be a regular file that only root can change, or `jdvd` refuses to start. Linux only. | `jdv-session-worker` next to `jdvd` (`/usr/lib/jdv/jdv-session-worker` in the package) |
+| `--source-url URL` | Where this build's source code is. An `https://` URL of printable ASCII without spaces, at most 2048 bytes. | This build's repository |
 | `--allow-root` | Lets root sign in. | Root is refused |
 | `--help` | Prints the flag list and exits. | |
 
-`jdvd` refuses a flag it does not know and stops, so check a change with `systemctl status jdvd` after the restart.
+`jdvd` refuses a flag it does not know, or a value that is missing or out of range, prints the reason and exits with
+status 2. The unit's `RestartPreventExitStatus=2` then stops systemd from restarting it, so check a change with
+`systemctl status jdvd` after the restart.
+
+**Port and address.** `jdvd` listens on TCP port 8443 on every IPv4 address (`0.0.0.0`), and on no IPv6 address. No
+flag changes the port or the address. With `--webtransport on` it also uses UDP port 8443.
+
+`JDV_LOG=debug` (see [Logs](#logs)) is set in the environment, not as a flag.
 
 ### WebTransport
 
@@ -635,11 +645,41 @@ screen and the failure step; and install and uninstall from the zip; all passed.
 and other virtual machines' display adapters (Hyper-V, VMware, virtio) are not offered the virtual display. **The RDP
 case, an install while an RDP session is connected, is untested.**
 
+### Windows flags and installer parameters
+
+The `jdvd` flags of the Linux table apply on Windows too, except `--webtransport on` (refused: Linux only) and
+`--session-worker-path` (Linux only). Sound is not available on a Windows host. Set them with `-JdvdArgs`. These
+flags exist on Windows only:
+
+| `jdvd.exe` flag | What it does | Default |
+|---|---|---|
+| `jdvd.exe --display-mode WxH` | The mode the agent gives the virtual display, such as `1920x1080`. The installer sets it itself, so it is refused in `-JdvdArgs`. | Left unchanged |
+| `jdvd.exe --lock-on-leave on\|off` | Locks the console when the client leaves (see below). | `on` |
+| `jdvd.exe --data-dir DIR` | The data directory: an absolute path on a local drive. The installer sets it to `%ProgramData%\JollyDV`, so it is refused in `-JdvdArgs`. | `jdv` under `%ProgramData%` |
+| `jdvd.exe --foreground` | Serves from the console instead of as the service. Refused in `-JdvdArgs`. Without it, running `jdvd.exe` from a console prints a message saying to start the service or use `jdvd.exe --foreground`, and exits. | Off |
+
+A bad flag exits with status 2. Under the service, the start fails and the service records the reason, with
+service-specific exit code 1.
+
+The parameters of `install.ps1`:
+
+| Parameter | What it does |
+|---|---|
+| `-Yes` | Answers the `Proceed?` prompt, for an unattended install. |
+| `-OpenH264 Yes\|No` | Answers the OpenH264 question. |
+| `-VirtualDisplay Trust\|Off` | Installs the virtual display driver and trusts its signer, or leaves it off. |
+| `-RemoteAddress LIST` | Who the firewall rule admits: `Any`, or a comma-separated list of IPv4 or IPv6 addresses, CIDR ranges and `a-b` ranges. |
+| `-JdvdArgs "FLAGS"` | Extra `jdvd` flags, split on spaces. It refuses a quote, a control character, and `--web-dir`, `--agent-path`, `--openh264-path`, `jdvd.exe --display-mode`, `jdvd.exe --foreground` and `jdvd.exe --data-dir`, which the installer sets itself or which choose the mode. `jdvd.exe --lock-on-leave` and the other flags are allowed. |
+
+`uninstall.ps1` takes `-Purge` and `-Yes`. `jdv-setup.exe`, in the program directory, has two commands for operators:
+`check` (see "Install") and `openh264 status`.
+
 ### The firewall rule
 
 The installer adds one inbound allow rule, `jollydv-tcp-8443-in`, in the group `JollyDV`: TCP, local port 8443, for
-`jdvd.exe` and the `jdvd` service, on every network profile and both address families, from the addresses you gave
-with `-RemoteAddress` (or any address). A listening service gets no firewall prompt on Windows, so without this rule
+`jdvd.exe` and the `jdvd` service, on every network profile, from the addresses you gave with `-RemoteAddress` (or any
+address). The rule is not limited to one address family, but `jdvd` listens on IPv4 only (`0.0.0.0:8443`), so the
+host is reachable over IPv4 only. A listening service gets no firewall prompt on Windows, so without this rule
 the host would be unreachable. There is no UDP rule. After the install, the installer prints each profile's state and
 a warning if local rules may not take effect (for example, when a Group Policy controls the firewall). The rule is
 only one layer: keep the cloud provider's rules from the first section in place.
