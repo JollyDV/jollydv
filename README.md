@@ -46,7 +46,7 @@ The full steps are in the [install guide](docs/INSTALL.md).
 | Firefox for Android | Not supported (no WebCodecs). |
 
 A Windows host is tested in Chrome; Edge (Chromium) is expected to work but not tested in this pre-release. The
-Windows preview streams H.264 only, and Firefox gets VP9, so Firefox can't show a Windows desktop.
+Windows preview streams H.264 only, which is unreliable in Firefox (above) and untested there.
 
 ## Certificates
 
