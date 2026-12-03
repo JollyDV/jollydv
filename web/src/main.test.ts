@@ -512,7 +512,8 @@ for (const [ended, text] of [
   ["superseded", "This desktop was opened in another browser window. Sign in to use it here."],
   ["expired", "Your sign-in expired. Sign in again to return to your desktop."],
   ["ended", "Your desktop session ended. Sign in to start a new one."],
-  ["error: auth_failed", "Disconnected (error: auth_failed). Sign in to reconnect."],
+  ["error: auth_failed", "The server restarted, or your sign-in is no longer valid. Sign in again."],
+  ["error: internal", "Disconnected (error: internal). Sign in to reconnect."],
 ]) {
   test(`a stored ${ended} notice is shown once above an empty form, and cleared`, async (t) => {
     const r = rig(t, { ended });
