@@ -87,6 +87,8 @@ const endedText = (r: string) =>
   : r === "superseded" ? "This desktop was opened in another browser window. Sign in to use it here."
   : r === "expired" ? "Your sign-in expired. Sign in again to return to your desktop."
   : r === "ended" ? "Your desktop session ended. Sign in to start a new one."
+  // The server refused the saved token: it keeps tokens in memory only, so a restart (an upgrade among them) forgets it.
+  : r === "error: auth_failed" ? "The server restarted, or your sign-in is no longer valid. Sign in again."
   : `Disconnected (${r}). Sign in to reconnect.`;
 
 export async function mount(env: MountEnv): Promise<void> {
