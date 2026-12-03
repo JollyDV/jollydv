@@ -313,7 +313,8 @@ within these stream counts, the counts change by an amendment to this table, not
    extensions. An extension's messages flow only if it's accepted.
    - **Codec rule:** `hello.codecs` lists the codecs the browser's probe could really decode, in preference
      order. jdvd picks the first one the **host** can encode. That's a capability fixed when jdvd starts:
-     - VP9 is always available (libvpx). VP8 stays in the schema but isn't offered until jdv-codec adds it;
+     - VP9 is available on a Linux host (libvpx), and not on a Windows host in this release, whose preview is
+       H.264 only. VP8 stays in the schema but isn't offered until jdv-codec adds it;
      - H.264 is available only if Cisco's OpenH264 library is present with its pinned SHA-256. Root jdvd checks
        the file and never loads it.
 
