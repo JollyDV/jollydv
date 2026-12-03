@@ -97,9 +97,13 @@ described in CDDL. Video, tiles and input use fixed binary layouts.
 | 3 | `input` | keys, pointer, wheel and touch, client to server |
 | 4 | `clipboard` | text in both directions |
 | 5 | `file` | file offers and chunks in both directions |
+| 7 | `audio` | Opus packets, server to client |
 
-Channel 6 and the ranges above it are reserved, for desktop metadata and negotiated extensions. jdvd sends video
-first, then control, and the bulk channels (clipboard and file) only when nothing else is waiting.
+Channel 6 is reserved for desktop metadata, channels 8 to 15 are reserved for core use, and channels 16 to 255 are
+negotiated extensions. jdvd sends in this order: a layout; after each video message, one waiting control message and
+then every queued audio message; video; the cursor; control; audio; tiles; and the bulk channels (clipboard and file)
+only when nothing else is waiting. Audio is not held behind a layout, and each client's audio queue holds at most 10
+messages: an eleventh drops the oldest.
 
 ## Codec choice
 
@@ -138,15 +142,18 @@ The Rust workspace is in `crates/`, and the web client is in `web/`.
 | Path | What it is |
 |---|---|
 | `crates/jdvd` | The daemon: listener, TLS, HTTP routes, sign-in, tokens, sessions, the agent relay and the control socket. |
-| `crates/jdv-agent` | The per-session agent: capture, encode, tiles, rate control, input, clipboard and file transfer. |
+| `crates/jdv-agent` | The per-session agent: capture, encode, tiles, rate control, input, clipboard, file transfer and the audio bridge. |
 | `crates/jdv-proto` | The wire protocol and the local channel: header, type registry, limits, CBOR profile and bodies. |
 | `crates/jdv-transport` | The `Transport` trait and its WebSocket implementation, with the per-channel queues and video slots. |
-| `crates/jdv-capture` | X11 screen capture with MIT-SHM and XDamage, and on Windows the Desktop Duplication frame, damage and recovery logic. |
-| `crates/jdv-codec` | The H.264 (OpenH264, loaded at run time) and VP9 (libvpx) encoders, the tile grid and the lossless tiles. |
+| `crates/jdv-capture` | X11 screen capture with MIT-SHM and XDamage, PulseAudio sound capture, and on Windows the Desktop Duplication frame, damage and recovery logic. |
+| `crates/jdv-codec` | The H.264 (OpenH264, loaded at run time) and VP9 (libvpx) encoders, the Opus audio encoder, the tile grid and the lossless tiles. |
 | `crates/jdv-input` | Input injection through XTest, and on Windows through `SendInput` with scancodes, with the held-key and pointer state. |
 | `crates/jdv-platform-linux` | Linux sessions (Xorg with the dummy driver, XFCE), PAM, per-session files, and the `.deb` package in `deb/`. |
 | `crates/jdv-platform-win` | The Windows host's platform code, a preview in v0.2.0: the console session and its desktops, the secure desktop, the clipboard and the probe's checks. |
+| `crates/jdv-platform-win-setup` | The Windows installer, `jdv-setup.exe`: its install, upgrade and uninstall steps, tested against a fake system. |
+| `crates/jdv-win-probe` | The Windows probe: it prints what a SYSTEM process on a Windows host can see and do (session, capture and input checks). |
 | `crates/jdv-cli` | The `jdv` command-line tool. |
+| `third_party/openh264` | The `openh264` Rust wrapper crate (BSD-2-Clause), vendored with one change: setting the running encoder's bitrate in place. The OpenH264 library itself is never in the tree. |
 | `third_party/vpx-encode` | An upstream VP9 encoder crate, vendored so its realtime settings can be added. |
 | `web/` | The browser client in TypeScript, built with Vite and served by jdvd. |
 
