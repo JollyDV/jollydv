@@ -48,7 +48,7 @@ docker cp "$data/jdv-dummy.conf" "$cid:$dir/data/jdv-dummy.conf"
 # The image's policy-rc.d (exit 101) stops package scripts starting services. The .deb's dependencies go in with it
 # in place, since some of their services can't start in a container; then it goes, so jdv's postinst starts jdvd as
 # on a real system.
-# Recommends stay out: firefox is a snap on 24.04, and snapd can't run in a container (only a real system checks it).
+# Recommends stay out, so the test shows the package works with its Depends alone.
 docker exec "$cid" sh -c 'echo "APT::Install-Recommends \"false\";" >/etc/apt/apt.conf.d/99jdv-install-test'
 docker exec "$cid" bash -c 'DEBIAN_FRONTEND=noninteractive apt-get satisfy -y -q "$(dpkg-deb -f "$1" Depends)" >/dev/null && rm -f /usr/sbin/policy-rc.d' _ "$dir/jdv.deb" ||
     { echo "run-install-test: installing the .deb's dependencies failed" >&2; exit 1; }
