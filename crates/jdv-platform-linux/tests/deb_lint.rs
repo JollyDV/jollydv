@@ -64,7 +64,7 @@ fn it_runs_lintian_with_the_flags_and_passes_its_status_through() {
 #[test]
 fn the_audio_fields_are_checked_on_a_jollydv_package() {
     const DEP: &str = "libc6, libpulse0 (>= 16), libx11-6";
-    const REC: &str = "firefox, pipewire-pulse | pulseaudio";
+    const REC: &str = "pipewire-pulse | pulseaudio";
     // (case, package, Depends, Recommends, Breaks, field named in the failure; None = passes)
     type Case = (
         &'static str,
@@ -76,22 +76,22 @@ fn the_audio_fields_are_checked_on_a_jollydv_package() {
     );
     let cases: [Case; 8] = [
         ("good", "jollydv", DEP, REC, "jdv (<< 0.2.0~)", None),
-        ("other package", "jdv", "libc6", "firefox", "", None),
+        ("other package", "jdv", "libc6", "", "", None),
         ("no libpulse0", "jollydv", "libc6", REC, "", Some("Depends")),
         (
             "reordered",
             "jollydv",
             DEP,
-            "firefox, pulseaudio | pipewire-pulse",
+            "pulseaudio | pipewire-pulse",
             "",
             Some("Recommends"),
         ),
-        ("missing", "jollydv", DEP, "firefox", "", Some("Recommends")),
+        ("missing", "jollydv", DEP, "", "", Some("Recommends")),
         (
             "pipewire-audio recommended",
             "jollydv",
             DEP,
-            "firefox, pipewire-pulse | pulseaudio, pipewire-audio",
+            "pipewire-pulse | pulseaudio, pipewire-audio",
             "",
             Some("Recommends"),
         ),

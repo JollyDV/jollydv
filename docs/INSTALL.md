@@ -25,6 +25,9 @@ sudo apt install ./jollydv_<version>_amd64.deb
 The file's name carries the release's version: the beta's is `jollydv_0.2.0-beta.2_amd64.deb`. The package inside it
 is version `0.2.0~beta.2`, which is what `dpkg -l jollydv` shows.
 
+0.2.0-beta.2 recommended `firefox`, which on Ubuntu installs a snap. If an install of it stopped with an error from
+`firefox`, run `sudo apt remove firefox`, then install this release as above.
+
 A fresh image has no package lists until `apt update`, so run it first. `xfce4` and `xfce4-terminal`
 come from Ubuntu's universe component, which Ubuntu's desktop and cloud images enable. On a system
 where it is not enabled, enable it before the install:
@@ -33,16 +36,6 @@ where it is not enabled, enable it before the install:
 sudo add-apt-repository universe
 sudo apt update
 ```
-
-If the install stops with an error from `firefox`, the browser the package recommends, apt could not fetch
-Firefox from the Snap Store (on Ubuntu, the `firefox` package installs a snap). The JollyDV server doesn't need
-a local browser. Install without the recommended packages instead:
-
-```sh
-sudo apt install --no-install-recommends ./jollydv_<version>_amd64.deb
-```
-
-or retry the plain install later. `dpkg -l jollydv` shows `ii` once the package is set up.
 
 The package pulls in, from its control file:
 
@@ -374,15 +367,8 @@ After that, `sudo apt purge jdv` is safe.
 Each JollyDV desktop runs in a real login session, so snap apps start in it. Ubuntu 24.04's Firefox is a snap, and it
 runs in a JollyDV desktop.
 
-The package recommends Firefox, so a normal install brings it, and the desktop's Web Browser launcher opens it.
-
-An install without recommended packages leaves Firefox out:
-
-```sh
-sudo apt install --no-install-recommends ./jollydv_<version>_amd64.deb
-```
-
-The Web Browser launcher then has nothing to open until you install a browser, for example:
+The package doesn't install a browser, so the desktop's Web Browser launcher has nothing to open until you install
+one, for example:
 
 ```sh
 sudo apt install firefox

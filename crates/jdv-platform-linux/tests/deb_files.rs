@@ -353,9 +353,10 @@ fn terminal_is_xfce4_terminal() {
     assert_eq!(target, Path::new("/usr/bin/xfce4-terminal.wrapper"));
 }
 
-/// The package recommends firefox (not depends on it).
+/// The package recommends only a sound server, and no browser: on Ubuntu the `firefox` package installs a snap, and
+/// an install with recommended packages would then fail whenever the Snap Store can't be reached.
 #[test]
-fn recommends_firefox() {
+fn recommends_a_sound_server_and_no_browser() {
     let t = TempDir::new();
     let deb = build_deb(&t);
     let c = t.path().join("c");
@@ -370,17 +371,10 @@ fn recommends_firefox() {
     assert!(
         control
             .lines()
-            .any(|l| l == "Recommends: firefox, pipewire-pulse | pulseaudio"),
+            .any(|l| l == "Recommends: pipewire-pulse | pulseaudio"),
         "{control}"
     );
-    let depends = control
-        .lines()
-        .find_map(|l| l.strip_prefix("Depends: "))
-        .expect("Depends");
-    assert!(
-        !depends.contains("firefox"),
-        "firefox is only recommended: {depends}"
-    );
+    assert!(!control.contains("firefox"), "{control}");
 }
 
 /// Every regular file under `dir`, relative to `base`.
