@@ -278,7 +278,7 @@ mod tests {
             h: h as u32,
         }];
         // The fastest of five runs: a shared CI runner only ever adds time, so the minimum still shows
-        // whether classification fits the bound, without one noisy run failing main (21 Nov, 12.97 ms).
+        // whether classification fits the bound, without one noisy run failing main.
         let mut ms = f64::INFINITY;
         let mut r = Vec::new();
         for _ in 0..5 {

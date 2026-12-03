@@ -1,8 +1,8 @@
 # ADR-004: clipboard
 
 **Status**: Accepted (12 Nov 2026). Amended 12 Nov 2026
-(Amendment 1, issue #850: the agent presses paste) and 14 Nov 2026 (Amendment 2: the clipboard on a Windows host;
-its rule 1 gained the lock clause on 21 Nov 2026, #1828) ·
+(Amendment 1: the agent presses paste) and 14 Nov 2026 (Amendment 2: the clipboard on a Windows host;
+its rule 1 has a lock clause) ·
 **Specs**:
 `spec/protocol.md` §1.1, §4.1, §4.3 and
 `spec/local-channel.md` §2, §3 (the wire). This ADR records decisions already made there and in the code when it was
@@ -93,7 +93,7 @@ in code or in a test is marked *unverified*.
      (`crates/jdv-agent/src/clipboard_owner.rs:128-145`). The reader asks only for UTF8_STRING (`clipboard.rs:178`).
    - *Rationale:* the browser has one clipboard, and the copy and paste keys map to CLIPBOARD.
    - *Specified in:* nowhere.
-6. **The session's terminal pastes on Ctrl+V (PR #847, 12 Nov 2026).**
+6. **The session's terminal pastes on Ctrl+V.**
    - The package installs `/etc/xdg/xfce4/terminal/accels.scm` binding xfce4-terminal's paste to `<Primary>v`, as a
      conffile, so the injected Ctrl+V pastes there too. This was chosen over a client change (Shift+paste
      sending Ctrl+Shift+V, which #847 withdrew before it reached main).
@@ -134,7 +134,7 @@ The known gaps, each with its status.
 - **Large remote copies.** The agent sends at most 50 chunks a second, about 1.6 MB/s, so a copy larger than about
   6 MB cannot complete inside the 4 s window and needs the `copy` fallback. A remote copy over 16 MiB, or not
   UTF-8, is not offered at all, so the page keeps the previous text (`clipboard.rs:206-215`).
-- **Paste ordering.** *Defect, observed 12 Nov 2026; fixed by Amendment 1:* the agent injects input on its control thread at
+- **Paste ordering.** *Defect, fixed by Amendment 1:* the agent injects input on its control thread at
   once (`crates/jdv-agent/src/control.rs:286-290`) but hands clipboard messages to the bridge thread
   (`:277-284`), which looks at them only between X waits of up to 10 ms each (`clip_bridge.rs:23`, `:153-170`), or
   after a fetch of up to 5 s (`clipboard.rs:19`). Nothing makes the injected Ctrl+V wait until the agent owns
@@ -171,9 +171,9 @@ The known gaps, each with its status.
   text field (`tests/behaviour/jdv.spec.ts:119-133`). Firefox is a hand check before the tag and Safari is v0.2.
   Nothing tests the macOS keys.
 
-## Amendment 1 (12 Nov 2026): the agent presses paste once it owns the text (issue #850)
+## Amendment 1 (12 Nov 2026): the agent presses paste once it owns the text
 
-**Observed.** On 12 Nov 2026 a test by hand of a build with three fixes (xfce4-terminal pastes on `<Primary>v`; Cmd+V
+**Observed.** In a test by hand of a build with three fixes (xfce4-terminal pastes on `<Primary>v`; Cmd+V
 releases Super first; large pastes paced) found that Cmd+V and Ctrl+V still pasted nothing in the
 terminal program, while right click and paste did. xfce4-terminal 1.1.3 was checked to honour the system
 `accels.scm` (under Xvfb, Ctrl+V pasted with the file and not without it), so the terminal binding is not the cause.
@@ -238,18 +238,17 @@ installed product).
 
 ## Amendment 2 (14 Nov 2026): the clipboard on a Windows host
 
-**Decided** on 14 Nov 2026. The Linux host is
+**Decided.** The Linux host is
 unchanged. On Windows the agent is a SYSTEM process in the console session (ADR-001 §1), and three rules are added to
 the decisions above:
 
 1. **No bridging while the input desktop is not Default, or while the session is locked.** While any other desktop
    is the input desktop (Winlogon above all: the logon screen, the Ctrl+Alt+Del screen, a UAC prompt), and while the
    console session's lock flag is set, the agent offers no clipboard text to the client and accepts no `clip_data`
-   from it; a paste then gets the existing "not owned" outcome, and the agent presses nothing. *The lock clause*
-   (21 Nov 2026, #1828): as decided on 14 Nov the rule named the lock screen among Winlogon's, but on the test machine
-   a locked console's input desktop was `Default` once the lock had settled (19 Nov
-   2026), and `Winlogon` is taken to be the input desktop only for about 100 ms during the switch, so the
-   desktop alone would have let text cross while locked. "Locked" is the session's lock flag; a flag that can't be read lets nothing cross,
+   from it; a paste then gets the existing "not owned" outcome, and the agent presses nothing. *The lock clause:*
+   the rule first named the lock screen among Winlogon's desktops, but a locked console's input desktop is `Default`
+   once the lock has settled, and `Winlogon` is the input desktop only for about 100 ms during the switch, so the
+   desktop alone would let text cross while locked. "Locked" is the session's lock flag; a flag that can't be read lets nothing cross,
    since an unknown state is never taken as unlocked. Why: the
    Default and Winlogon desktops of the console session probably share one clipboard (an inference from
    Microsoft's window-station and desktop pages), so text pasted at the logon screen, a password above all, would
