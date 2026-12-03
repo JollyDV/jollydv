@@ -7,7 +7,8 @@ follows. For how the parts fit together, read [docs/ARCHITECTURE.md](docs/ARCHIT
 
 You need an Ubuntu 24.04 machine and these tools:
 
-- the Rust toolchain at the version CI pins (1.99.1, with `clippy` and `rustfmt`);
+- the Rust toolchain at 1.99.1, with `clippy` and `rustfmt`. That is the version CI pins and the minimum supported Rust
+  version (`rust-version` in `Cargo.toml`);
 - Node 22;
 - `cargo-deny`, `shellcheck` and `jq` for the checks below;
 - for the Windows check, the package `gcc-mingw-w64-x86-64` and the Rust target that
@@ -31,7 +32,11 @@ npm run build
 
 ## The checks CI runs
 
-CI runs these on every pull request, and a change must pass them before review. Run them from the repository root:
+Pull requests go to the `develop` branch. CI selects what to run from the paths a change touches (the map is
+`.github/ci-areas`): a documentation-only change gets a green `ci` check with the heavy suites skipped, and a change
+to the workflows, the toolchain, the lock file or a path the map does not know runs everything. `ci` is the check
+that gathers the rest. A change must pass the checks of the areas it touches before review. To run them yourself, use
+these from the repository root:
 
 ```sh
 cargo fmt --all --check
@@ -57,6 +62,24 @@ cd ../tests/behaviour
 npm run unit
 ```
 
+The scripts in `.github/scripts/` that decide what CI does have their own tests, run as `.github/scripts/<name>.sh
+test`: `changes.sh` (the area map), `release-tag.sh` and `promotion.sh`. CI also runs `.github/scripts/identifiers.sh`
+over the whole tree, which finds account IDs, IP addresses, e-mail addresses and the like. Run it before you push.
+
+### The workflows
+
+| Workflow | What it does |
+|---|---|
+| `ci` | The aggregate check, `ci`: the jobs for the areas a change touches, and a nightly run of every area. |
+| `package` | Builds and lints the `.deb`, installs it in a container, then runs an upgrade test through the transitional package. |
+| `fuzz` | Fuzzes the protocol, only when `crates/jdv-proto/` changes. |
+| `windows` | The Windows build with the MSVC toolchain, on a pinned `windows-2025` runner. |
+| `release` | Builds the release assets from a version tag, and checks the version and the tag. |
+| `repeat` | Runs the Rust test suite three times each night. A test that fails in one run and passes in another is a defect. |
+| `audit` | Checks the dependencies for advisories every day. |
+| `secrets` | Scans each change with gitleaks, and the repository every night. |
+| `promotion` | Refuses a pull request to `main` unless it comes from `develop`. |
+
 CI also checks the Windows build (`cargo check`, and `cargo clippy` on the crates that are clean there, for the
 `x86_64-pc-windows-gnu` target), fails on a high or critical advisory in the web client's development dependencies
 unless `web/audit-high.mjs` lists it with a reason, and counts a pull request's changed lines: at most 400, not
@@ -72,7 +95,14 @@ client from a source tree, then packs them:
 crates/jdv-platform-linux/deb/build-deb.sh --src . --sha <commit hash> --out <output directory>
 ```
 
-`--sha` takes 7 to 40 hex digits. `--src` cannot be combined with `--bin-dir`, `--web-dir` or `--notices`.
+`--sha` takes 7 to 40 hex digits. `--src` cannot be combined with `--bin-dir`, `--web-dir` or `--notices`. It builds
+with cargo's release profile, so the Rust toolchain, Node and the system packages from "Prerequisites" must be installed. The
+script also needs `dpkg-dev` and `python3` (it generates the package's notices with `notices.py`), and `lintian` to
+lint the result with `deb/lint-deb.sh`. The container install and upgrade tests (`deb/run-install-test.sh` and
+`deb/run-upgrade-test.sh`) need Docker.
+
+To build a release package, add `--release VERSION`. The version must equal the workspace version in `Cargo.toml`, and
+the script refuses any other.
 
 ## Rules for a change
 
