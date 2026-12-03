@@ -469,7 +469,7 @@ mod tests {
             let name = format!(":{n}");
             let child = Command::new("Xvfb")
                 // -noreset: without it Xvfb resets when the readiness probe disconnects (its last client), and the
-                // test's own connect can land mid-reset and fail with UnexpectedEof (CI, 8 Nov).
+                // test's own connect can land mid-reset and fail with UnexpectedEof.
                 .args([
                     &name,
                     "-noreset",
@@ -520,7 +520,7 @@ mod tests {
             self.0.poly_fill_rectangle(self.1, self.2, &[r]).unwrap();
             // A round trip, so the server has drawn it (and sent the DamageNotify) before this returns: a flush
             // alone let a loaded CI runner draw it late, and `wait_damage_sees_event_queued_by_round_trip`
-            // then saw no event (9 Nov, three CI failures).
+            // then saw no event.
             self.0.get_input_focus().unwrap().reply().unwrap();
         }
     }

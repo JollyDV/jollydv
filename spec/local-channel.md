@@ -196,7 +196,7 @@ secure desktop's on PA-11 (the desktops' names) and PA-37 (the lock, its wait an
     key of the wrong type, or any other key is a body that doesn't decode (§2, Fatal). A `lock_result` beyond the
     `lock`s jdvd has sent that agent is Fatal too. It is accepted whether or not an epoch is open; one that arrives
     after the confirmation bound has passed is logged and changes nothing.
-  - **`initiated` is not a lock.** Microsoft documents a nonzero return as "initiated" only. On a test machine
+  - **`initiated` is not a lock.** Microsoft documents a nonzero return as "initiated" only. In the probe,
     `LockWorkStation` returned nonzero in every case run, the two that a `DisableLockWorkstation` policy stopped
     included. So jdvd
     takes `initiated: true` only as the start of the confirmation bound, and confirms a lock from the session's lock flag alone.
