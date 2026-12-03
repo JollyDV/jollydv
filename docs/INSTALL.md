@@ -448,7 +448,8 @@ provider's change. Do not open port 8443 to the whole internet.
   Smart App Control, if it is on, blocks unsigned code there (see the closing notes).
 - ARM64 is not supported.
 - Browsers: tested in Chrome; Edge (Chromium) is expected to work but not tested in this pre-release. The preview
-  streams H.264 only, and Firefox gets VP9, so Firefox can't show a Windows desktop.
+  streams H.264 only. Firefox gets it when its test decode of H.264 passes, but H.264 is unreliable there and
+  untested on a Windows host: use Chrome.
 - No sound and no WebTransport on a Windows host, and one connection at a time: a new one takes over.
 
 ### Accounts
