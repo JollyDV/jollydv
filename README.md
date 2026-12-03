@@ -86,7 +86,7 @@ Two warnings:
 ## Not in scope
 
 Wayland and GPU encoding are not planned for now. Sound and VP9 on Windows, and a signed Windows build, are on the
-roadmap in the [changelog](CHANGELOG.md).
+[roadmap](ROADMAP.md).
 
 ## Documentation
 
@@ -94,7 +94,11 @@ roadmap in the [changelog](CHANGELOG.md).
 - [User guide](docs/USER-GUIDE.md), for the user
 - [Architecture](docs/ARCHITECTURE.md), for the contributor
 - [Contributing](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
+- [Changelog](CHANGELOG.md), what each release changed
+- [Roadmap](ROADMAP.md), what may come next
+- [Security policy](SECURITY.md), and how to report a flaw
+- [Branding the sign-in page](docs/branding.md)
+- [The specification](spec/), with the wire protocol, the local channel, the Windows contract and the design decisions
 
 ## Contact
 

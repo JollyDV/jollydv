@@ -73,10 +73,11 @@ Screen readers and keyboard users find the controls by these names, not by where
 | Sign out | Leaves the desktop and returns to the sign-in page. |
 | Fullscreen (Exit fullscreen) | Switches the page to fullscreen and back. |
 | Sound | Turns the desktop's sound on and off. See "Sound" below. |
+| Files | Opens the file panel, to upload files and download from the shared folder. See "File transfer" below. |
 | The key menu's buttons, such as Ctrl+Alt+Del | Send that shortcut to the desktop. |
 
 They sit in the toolbar, a handle in one corner of the page named "JollyDV toolbar". Open it to see the controls, and
-drag it to another corner if it is in your way; the page remembers the corner. Sign out is always the last control.
+drag it to another corner if it is in your way; the page remembers the corner. Sign out is always the last control, and Files sits just before it.
 
 ### Sound
 
