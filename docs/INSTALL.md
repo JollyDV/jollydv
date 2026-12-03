@@ -764,6 +764,26 @@ argument, so where the policy is Restricted (the default on Windows 11 and other
 Windows refuses the unsigned script and nothing is removed. Run the script instead from an elevated PowerShell window,
 after the process-scope `Set-ExecutionPolicy` command that the install section gives.
 
+### Logs and service recovery
+
+**The log.** Under the service, `jdvd` writes its log to `%ProgramData%\JollyDV\log\jdvd.log`, and starts a new file
+at 10 MiB, keeping the one before as `jdvd.log.1`. A restart of the service appends to the file. With `jdvd.exe --foreground`
+the log goes to the console instead. If the log directory or file cannot be opened, the service runs on without a log
+and writes one error event to the Windows Application log, under the source `jdvd` with event ID 6, saying why. A start
+that fails on a bad flag or an unusable data directory also writes an error event, with ID 1 for a flag and ID 2 for
+a directory. Any program on the machine can write events under that source name, so treat the text as information to
+read, not as proof of what `jdvd` did.
+
+**Recovery.** The installer sets the service to restart after a crash: 2 seconds after the first failure, 2 seconds
+after the second and 60 seconds after any later one, and it forgets the failures after a day without one. A `jdvd`
+that stops with an error of its own, such as a bad flag, is not restarted. A stop waits up to 30 seconds for the
+service, then up to 10 more for the `jdv-agent.exe` processes to exit, and a start waits up to 90 seconds for the
+service to run.
+
+**What to expect.** There is no `jdv-agent.exe` while nobody is attached, which is normal. If you run `jdvd.exe` from a
+console, it says "not started by the service control manager: start the service jdvd, or run jdvd --foreground" and
+exits with status 2.
+
 ### The secure desktop and lock on leave
 
 JollyDV follows the console onto Windows' secure desktop: the logon and lock screens, the Ctrl+Alt+Del screen and UAC
