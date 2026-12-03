@@ -185,9 +185,9 @@ says "refused: hourly limit reached, try again in N min".
 ## Apps in the desktop
 
 The desktop has the usual XFCE apps and a terminal. Each desktop runs in a real login session, so snap apps such as
-Ubuntu 24.04's Firefox start in it, and the desktop's Web Browser launcher opens Firefox. If it opens nothing, ask your
-administrator to install a browser (the install guide, [INSTALL.md](INSTALL.md#a-web-browser-inside-the-desktop), says
-how).
+Ubuntu 24.04's Firefox start in it. The desktop's Web Browser launcher opens the desktop's default browser, if one is
+installed. If it opens nothing, ask your administrator to install a browser (the install guide,
+[INSTALL.md](INSTALL.md#a-web-browser-inside-the-desktop), says how).
 
 ## Using a Windows host
 
