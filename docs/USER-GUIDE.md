@@ -195,7 +195,7 @@ A Windows host is a preview in this release. You see the machine's own console, 
 with a Windows account your administrator allows, then to Windows on its logon screen, in the page.
 
 - **Chrome.** A Windows host is tested in Chrome; Edge (Chromium) is expected to work but not tested in this
-  pre-release. It sends H.264 video only, which Firefox doesn't get from JollyDV.
+  pre-release. It sends H.264 video only, which is unreliable in Firefox.
 - **One connection at a time.** A new connection, yours or another administrator's, takes over, and the first page
   says so.
 - **The logon, lock and UAC screens** show in the page and take your keys and pointer. Send **Ctrl+Alt+Del** from the

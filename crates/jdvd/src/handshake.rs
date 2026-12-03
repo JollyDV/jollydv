@@ -237,7 +237,8 @@ mod tests {
         m
     }
 
-    /// A `Capability` from a unique temporary file and, for H.264, that file's own SHA-256.
+    /// A `Capability` from a unique temporary file and, for H.264, that file's own SHA-256; with VP9 on every
+    /// platform (`without_vp9` gives a Windows host's).
     fn cap(h264: bool) -> Capability {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -248,7 +249,7 @@ mod tests {
         } else {
             b"other"
         });
-        let c = Capability::detect(&p, &format!("{sha:x}"));
+        let c = Capability::detect(&p, &format!("{sha:x}")).with_vp9();
         std::fs::remove_file(&p).unwrap();
         c
     }
@@ -512,6 +513,19 @@ mod tests {
     async fn nothing_encodable_gets_unsupported() {
         refused(cap(true), hello(&[Codec::Vp8]), ErrorCode::Unsupported).await;
         refused(cap(false), hello(&[Codec::H264]), ErrorCode::Unsupported).await;
+        let no_vp9 = cap(true).without_vp9();
+        refused(no_vp9, hello(&[Codec::Vp9]), ErrorCode::Unsupported).await;
+    }
+
+    /// A host without VP9 (a Windows host) skips a client's first choice of VP9 for its next one.
+    #[tokio::test(start_paused = true)]
+    async fn a_host_without_vp9_picks_the_clients_next_codec() {
+        let (h, mut c) = start(cap(true).without_vp9()).await;
+        c.send(hello(&[Codec::Vp9, Codec::H264])).await.unwrap();
+        let w = welcome(&mut c).await;
+        assert_eq!(w.codecs, [Codec::H264]);
+        assert_eq!(w.default_codec, Codec::H264);
+        assert_eq!(h.await.unwrap().unwrap().1.codec, Codec::H264);
     }
 
     #[tokio::test(start_paused = true)]
