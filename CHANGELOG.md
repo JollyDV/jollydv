@@ -3,6 +3,31 @@
 All notable changes to JollyDV are listed here. To install it, see
 [docs/INSTALL.md](docs/INSTALL.md). To use it, see [docs/USER-GUIDE.md](docs/USER-GUIDE.md).
 
+## v0.2.0-beta.3 (unreleased)
+
+### Linux
+
+- `jollydv` no longer recommends `firefox`, which on Ubuntu installs a snap. If an install of 0.2.0-beta.2 stopped on
+  that snap, run `sudo apt remove firefox`, then install again.
+
+### Windows (preview)
+
+- A Windows host no longer offers VP9, which it can't encode. A browser that lists VP9 first now gets H.264, if it can
+  decode it, instead of being refused.
+- The setup tool starts the service again after a failed upgrade or reconfigure, and says to run the install again.
+
+### Web client
+
+- When the server refuses a sign-in token, for example after it restarts, the page shows "The server restarted, or your
+  sign-in is no longer valid. Sign in again." instead of the raw `auth_failed` code.
+
+### Documentation
+
+- New or fuller pages: the complete `jdvd` flag reference, with the Windows flags and the installer's parameters; the
+  Windows host's log and service recovery; the architecture page (the audio channel, the send order, the crate map);
+  and CONTRIBUTING (CI, workflows, the package build). `ROADMAP.md` is linked from the docs.
+- The minimum supported Rust is now 1.99.1.
+
 ## v0.2.0-beta.2 (unreleased)
 
 ### Linux
