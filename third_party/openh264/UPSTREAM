@@ -1,0 +1,12 @@
+Upstream of third_party/openh264, the `openh264` crate
+
+Repository:    https://github.com/ralfbiedert/openh264-rs (crate directory `openh264`)
+Version:       0.9.9, as published on crates.io
+Tag:           v0.9.9
+Commit:        68f56e8443f1d619a9d96af79dd7f836442b6d76 (from the published crate's .cargo_vcs_info.json)
+Imported:      14 Nov 2026, the published crate's files verbatim
+
+Local changes:
+- LICENSE added: the BSD-2-Clause text the crate's Cargo.toml declares.
+- .cargo_vcs_info.json and .cargo-ok, the packaging files, left out.
+- src/encoder.rs: `Encoder::set_bitrate`, marked `jdv` in the file. docs/THIRD_PARTY.md describes it in full.

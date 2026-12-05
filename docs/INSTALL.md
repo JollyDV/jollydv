@@ -604,6 +604,8 @@ display adapter it prints which one and does not offer the virtual display, beca
   `3CF8CF26D8BA266C3A483AB7D26D4A818E317D76`. Nothing is added to the Root store.
 - A trusted publisher is one whose driver packages Windows installs without asking first. That holds for every account
   on the machine, and for whatever project the package comes from.
+- So a yes trusts a signer that other projects share, for the whole machine, until you turn the virtual display off
+  or uninstall JollyDV ("Turn it off or uninstall", below).
 - The installer then creates `C:\VirtualDisplayDriver` (the driver's settings), adds the device and installs the
   package. If Windows asks for a restart, the exit code is 3010 and the virtual display appears after it.
 

@@ -1,0 +1,14 @@
+Upstream of third_party/vpx-encode, the `vpx-encode` crate
+
+Repository:    https://github.com/astraw/vpx-encode
+Version:       0.6.2, as published on crates.io
+Tag:           vpx-encode/v0.6.2
+Commit:        5519bec430184208ee33221ddc727ccb9429b88e (from the published crate's .cargo_vcs_info.json)
+Imported:      9 Nov 2026, the published crate's files verbatim
+
+Local changes:
+- LICENSE added: the MIT text the crate's Cargo.toml declares.
+- .cargo_vcs_info.json, .github/ and .gitignore, the packaging files, left out.
+- src/lib.rs: the real-time encoder settings, `Encoder::new_realtime`, `Encoder::encode_frame`,
+  `Encoder::set_bitrate`, `// SAFETY:` comments and two small cleanups, each marked `jdv` in the file.
+  docs/THIRD_PARTY.md describes them in full.
