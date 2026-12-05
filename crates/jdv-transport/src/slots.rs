@@ -123,7 +123,7 @@ impl Slots {
     }
 
     /// The monitors with a frame unsent, one entry per frame.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "webtransport"))]
     pub(crate) fn unsent(&self) -> Vec<u16> {
         self.video.keys().copied().collect()
     }

@@ -1,6 +1,8 @@
 //! One conformance suite for both transports: each body is
 //! written once, generic over `Session`, and runs against a WebSocket server on a duplex pipe and
 //! a WebTransport server on a loopback endpoint. Every body asserts the same outcomes on both.
+//! It runs only with the `webtransport` feature.
+#![cfg(feature = "webtransport")]
 
 use std::time::Duration;
 

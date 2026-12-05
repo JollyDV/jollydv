@@ -6,11 +6,17 @@ mod shared;
 pub mod slots;
 pub mod socket;
 pub mod ws;
+#[cfg(feature = "webtransport")]
 pub mod wt;
+#[cfg(feature = "webtransport")]
 mod wt_bulk;
+#[cfg(feature = "webtransport")]
 mod wt_close;
+#[cfg(feature = "webtransport")]
 pub mod wt_config;
+#[cfg(feature = "webtransport")]
 pub mod wt_pace;
+#[cfg(feature = "webtransport")]
 mod wt_send;
 
 use jdv_proto::frame::{FrameError, Header};
