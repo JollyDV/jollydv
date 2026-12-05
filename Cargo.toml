@@ -41,3 +41,7 @@ vpx-encode = { path = "third_party/vpx-encode" }
 # openh264 0.9.9 is vendored unmodified, so that an in-place bitrate change (SetOption, unsafe) can be added under
 # third_party/; jdv-codec keeps #![forbid(unsafe_code)].
 openh264 = { path = "third_party/openh264" }
+
+# Release builds keep integer overflow checks: an overflow panics instead of wrapping.
+[profile.release]
+overflow-checks = true
