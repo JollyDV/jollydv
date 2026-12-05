@@ -1,4 +1,4 @@
-//! TLS certificate setup and the `/source` body, which names the repository and the commit built.
+//! TLS certificate setup and the `/source` body, which names the repository and the release version.
 //!
 //! An operator-supplied certificate and key are used as given. Otherwise a self-signed pair is made
 //! once with rcgen and kept (mode 0600) in the TLS directory, `/var/lib/jdv/tls` by default; on
@@ -23,10 +23,13 @@ fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
 
-/// The `/source` response body: `url` (where this build's source code is) and the commit this
-/// binary was built from.
+/// The `/source` response body: `url` (where this build's source code is) and the release
+/// version of this binary.
 pub fn source_body(url: &str) -> String {
-    format!("repository: {url}\ncommit: {}\n", env!("JDV_BUILD_COMMIT"))
+    format!(
+        "repository: {url}\nversion: {}\n",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 /// Builds the server config from `operator` (certificate and key PEM paths) if given, else from
@@ -456,25 +459,22 @@ mod tests {
         assert_eq!(listing(), before);
     }
 
-    /// Every build carries a real commit: CI and dev builds from git, tarball builds via `JDV_SHA`.
+    /// The repository and the release version, two lines; no commit id.
     #[test]
-    fn source_body_has_repository_and_commit() {
+    fn source_body_has_repository_and_version() {
         let b = source_body(env!("CARGO_PKG_REPOSITORY"));
-        assert!(
-            b.starts_with("repository: https://github.com/JollyDV/jollydv\ncommit: "),
-            "{b}"
+        let want = format!(
+            "repository: https://github.com/JollyDV/jollydv\nversion: {}\n",
+            env!("CARGO_PKG_VERSION")
         );
+        assert_eq!(b, want);
         let other = source_body("https://example.test/fork");
-        assert!(other.starts_with("repository: https://example.test/fork\ncommit: "));
+        assert!(other.starts_with("repository: https://example.test/fork\nversion: "));
         assert_eq!(other.lines().count(), 2);
-        let commit = b.split("commit: ").nth(1).unwrap().trim_end();
-        assert!(
-            commit.len() >= 7 && commit.bytes().all(|c| c.is_ascii_hexdigit()),
-            "{b}"
-        );
-        let sha = option_env!("JDV_SHA").filter(|s| s.len() >= 7);
-        if let Some(sha) = sha.filter(|s| s.bytes().all(|c| c.is_ascii_hexdigit())) {
-            assert_eq!(commit, sha.to_ascii_lowercase(), "JDV_SHA wins over git");
-        }
+        let hex_run = b
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .map(str::len)
+            .max();
+        assert!(hex_run < Some(40), "{b}");
     }
 }
