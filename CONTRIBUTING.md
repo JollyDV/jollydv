@@ -130,6 +130,9 @@ Security tab and choose "Report a vulnerability".
 Contributions come under the Developer Certificate of Origin, with a `Signed-off-by` line on each commit
 (`git commit -s` adds it). There is no CLA. The text of the DCO 1.1 is at <https://developercertificate.org/>.
 
+The maintainer's own commits carry no `Signed-off-by` line: they end with the one `Assisted-by:` trailer. The DCO is
+how outside contributors certify their work, so every commit from outside the project still needs the sign-off.
+
 > By contributing you certify the Developer Certificate of Origin 1.1 (add "Signed-off-by"). You also confirm that
 > your contribution does not use or derive from the source code, binaries, internal files, SDKs or confidential
 > information of any proprietary remote-desktop product, and that no confidentiality or employment obligation
