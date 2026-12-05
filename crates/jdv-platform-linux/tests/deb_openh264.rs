@@ -203,6 +203,33 @@ fn a_corrupt_bz2_fails_cleanly() {
     assert_fails_cleanly(&h, "not a valid bz2 file");
 }
 
+/// The most bytes the decompressed library may have.
+const MAX_LIB: usize = 4_194_304;
+
+/// A helper whose pin is the hash of `len` zero bytes, served bzip2-compressed: the bytes are refused only for
+/// their size.
+fn serving_zeros(len: usize) -> (Helper, Vec<u8>) {
+    let lib = vec![0u8; len];
+    let h = Helper::new(&sha256_hex(&lib));
+    h.serve(&pipe(Command::new("bzip2").arg("-c"), &lib));
+    (h, lib)
+}
+
+#[test]
+fn a_library_over_the_cap_fails_cleanly() {
+    let (h, _) = serving_zeros(MAX_LIB + 1);
+    assert_fails_cleanly(&h, "over 4194304 bytes");
+}
+
+#[test]
+fn a_library_of_exactly_the_cap_installs() {
+    let (h, lib) = serving_zeros(MAX_LIB);
+    let out = h.run(&["enable"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fs::read(h.target()).unwrap(), lib);
+    assert_eq!(h.lib_entries(), ["libopenh264.so"], "a temporary file left");
+}
+
 #[test]
 fn disable_removes_and_status_says_off() {
     let h = Helper::serving_lib();
