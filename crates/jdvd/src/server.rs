@@ -279,6 +279,9 @@ pub(crate) struct Shared<P: Platform> {
     pub(crate) transports: Option<watch::Receiver<Vec<[u8; 32]>>>,
     /// The one server-monotonic origin of every `handshake::run`.
     pub(crate) origin: Origin,
+    /// The serving certificate's fingerprint (`tls::fingerprint`), which the control socket's `status` answers.
+    #[cfg(unix)]
+    pub(crate) cert_sha256: Arc<str>,
 }
 
 /// One connection's HTTP timers, and what wakes [`Clock::watch`] when they change.
@@ -661,10 +664,18 @@ async fn serve_with<P: Platform>(
         #[cfg(not(feature = "webtransport"))]
         transports: None,
         origin: Origin::now(),
+        #[cfg(unix)]
+        cert_sha256: tls.sha256.into(),
     });
     if let Some(c) = control {
         #[cfg(unix)]
-        tokio::spawn(control::serve(c, sh.reg.clone(), sh.origin.at, 0));
+        let served = control::Served {
+            reg: sh.reg.clone(),
+            started: sh.origin.at,
+            cert_sha256: sh.cert_sha256.clone(),
+        };
+        #[cfg(unix)]
+        tokio::spawn(control::serve(c, served, 0));
         #[cfg(windows)]
         match c {}
     }
@@ -794,6 +805,8 @@ impl Shared<Unsupported> {
             licenses: Vec::new(),
             transports: None,
             origin: Origin::now(),
+            #[cfg(unix)]
+            cert_sha256: "".into(),
         }
     }
 }
@@ -2954,6 +2967,8 @@ pub(crate) mod tests {
             licenses: Vec::new(),
             transports: None,
             origin: Origin::now(),
+            #[cfg(unix)]
+            cert_sha256: "".into(),
         });
         let (mut t, stream) = tokio::io::duplex(64);
         let ip = IpAddr::from([127, 0, 0, 1]);
