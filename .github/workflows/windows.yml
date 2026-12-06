@@ -148,6 +148,7 @@ jobs:
       # The unit tests. `cargo test` runs no #[ignore] test, so a test marked
       # #[ignore = "box: <reason>"] (needs the console session, a named desktop, SYSTEM, a service or the box's
       # display) doesn't run here; never pass --ignored or --include-ignored until that class is known to pass here.
+      # The class #[ignore = "runner: ..."] is the round trip, which the job `roundtrip` runs with --ignored.
       - name: cargo test (x86_64-pc-windows-msvc)
         shell: bash
         run: |
@@ -436,6 +437,9 @@ jobs:
         shell: bash
         env:
           JDV_SETUP_ROUNDTRIP: "1"
+        # A filter that matches nothing passes with 0 tests: require the one test's pass.
         run: |
+          set -o pipefail
           cargo test --locked --target x86_64-pc-windows-msvc -p jdv-platform-win-setup --test roundtrip_windows \
-            -- --ignored --exact the_windows_round_trip --nocapture
+            -- --ignored --exact the_windows_round_trip --nocapture 2>&1 | tee "$RUNNER_TEMP/roundtrip.log"
+          grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/roundtrip.log"
