@@ -38,6 +38,7 @@ mod spike_server;
 mod tiles;
 mod tls;
 mod tokens;
+mod trusted_source;
 mod tx_count;
 mod upgrade;
 // The service: on Windows, and in tests on every target against its fakes.
