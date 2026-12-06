@@ -732,6 +732,7 @@ async fn serve_with<P: Platform>(
             reg: sh.reg.clone(),
             started: sh.origin.at,
             cert_sha256: sh.cert_sha256.clone(),
+            budget: sh.router.budget.clone(),
         };
         #[cfg(unix)]
         tokio::spawn(control::serve(c, served, 0));

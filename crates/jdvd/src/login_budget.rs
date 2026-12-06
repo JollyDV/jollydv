@@ -101,7 +101,7 @@ impl Buckets {
     }
 
     /// The bucket of `name`, lowercased.
-    fn index(&self, name: &str) -> usize {
+    pub(crate) fn index(&self, name: &str) -> usize {
         let digest = Sha256::new()
             .chain_update(self.0.key)
             .chain_update(name.to_lowercase())
@@ -131,10 +131,6 @@ impl Buckets {
 
     /// Empties `name`'s bucket, its refusals included. A reservation still in flight on it settles against
     /// the emptied count.
-    #[cfg_attr(
-        all(unix, not(test)),
-        expect(dead_code, reason = "used by `control::handle` once it unlocks")
-    )]
     pub(crate) fn clear(&self, name: &str) {
         let index = self.index(name);
         lock(&self.0.buckets)[index] = Bucket::default();
