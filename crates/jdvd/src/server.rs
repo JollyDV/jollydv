@@ -43,10 +43,7 @@ use crate::login::{MAX_BODY, Resp, Router, error, lock, now};
 use crate::platform::Pam;
 use crate::ratelimit::{Conn, Source};
 use crate::sessions::{self, Platform, Registry};
-use crate::wt_server::Rotation;
 use crate::{handshake, tls, upgrade, wt_conn, wt_server};
-use jdv_transport::wt_config::server_config;
-use wtransport::{Endpoint, Identity, endpoint::endpoint_side};
 
 /// What main.rs fills from the flags.
 pub struct Config {
@@ -146,39 +143,15 @@ impl std::fmt::Display for TlsRefused {
 
 impl std::error::Error for TlsRefused {}
 
+/// Logs `why` and makes it the error of a start that a restart can't mend.
+pub(crate) fn refused_start(why: String) -> io::Error {
+    log::error!("{why}");
+    io::Error::other(NoRestart(why))
+}
+
 /// Whether [`run`] failed with a [`NoRestart`].
 pub fn no_restart(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|e| e.is::<NoRestart>())
-}
-
-/// The WebTransport listener, bound on UDP `addr` with the operator's pair, or else with a pinned
-/// certificate of its own and what replaces it.
-async fn wt_endpoint(
-    addr: SocketAddr,
-    operator: Option<(&Path, &Path)>,
-) -> io::Result<(Endpoint<endpoint_side::Server>, Option<Rotation>)> {
-    let refuse = |why: String| {
-        log::error!("{why}");
-        io::Error::other(NoRestart(why))
-    };
-    let bind = |e| refuse(format!("webtransport: cannot bind udp {addr}: {e}"));
-    let made = if let Some((cert, key)) = operator {
-        let id = Identity::load_pemfiles(cert, key)
-            .await
-            .map_err(|e| refuse(format!("webtransport: {}: {e}", cert.display())))?;
-        (
-            Endpoint::server(server_config(addr, id)).map_err(bind)?,
-            None,
-        )
-    } else {
-        let p = tls::pinned(OffsetDateTime::now_utc())
-            .map_err(|e| refuse(format!("webtransport: no pinned certificate: {e}")))?;
-        let (endpoint, rotation) = wt_server::pinned_endpoint(addr, p).map_err(bind)?;
-        (endpoint, Some(rotation))
-    };
-    // The address only: nothing about the certificate or its key.
-    log::info!(target: "jdv::net", "webtransport: listening on udp {addr}");
-    Ok(made)
 }
 
 /// Bytes the licences file may hold.
@@ -622,13 +595,13 @@ async fn serve_with<P: Platform>(
     let tls = tls::server_config(operator, &cfg.tls_dir)
         .map_err(|e| io::Error::other(TlsRefused(e.to_string())))?;
     let acceptor = TlsAcceptor::from(tls);
-    // Off binds no UDP socket; on binds it before anything is accepted.
+    // Off binds no UDP socket; on binds one per listen address, before anything is accepted.
     let (wt, rotation) = if cfg.webtransport {
-        // On the first listen address only, for now.
-        let (endpoint, rotation) = wt_endpoint(listeners[0].local_addr()?, operator).await?;
-        (Some(endpoint), rotation)
+        let addrs = listeners.iter().map(TcpListener::local_addr);
+        let addrs = addrs.collect::<io::Result<Vec<_>>>()?;
+        wt_server::endpoints(&addrs, cfg.listen_given, operator).await?
     } else {
-        (None, None)
+        (Vec::new(), None)
     };
     if cfg.allow_root {
         log::warn!("--allow-root is set: root may sign in");
@@ -658,7 +631,7 @@ async fn serve_with<P: Platform>(
         licenses,
         bundle,
         // The pinned certificate's hash; none with the operator's.
-        transports: wt.as_ref().map(|_| pins),
+        transports: cfg.webtransport.then_some(pins),
         origin: Origin::now(),
     });
     if let Some(c) = control {
@@ -667,23 +640,28 @@ async fn serve_with<P: Platform>(
         #[cfg(windows)]
         match c {}
     }
-    // The QUIC loop stops with the TCP one: when `wt_stop` is sent or dropped.
+    // The QUIC loops, one per UDP socket and all on the one handler, stop with the TCP ones: when `wt_stop`
+    // is sent or dropped. The rotation never ends: it stops with them.
     let (wt_stop, wt_stopped) = oneshot::channel::<()>();
-    let wt_loop = wt.map(|endpoint| {
-        let held = sh.clone();
-        let handler = move |i, ip, tx| wt_conn::serve(held.clone(), i, ip, tx);
-        let stopped = async { wt_stopped.await.unwrap_or(()) };
-        let endpoint = Arc::new(endpoint);
-        let serving = wt_server::serve(endpoint.clone(), sh.clone(), handler, stopped);
+    let wt_loop = (!wt.is_empty()).then(|| {
+        let (held, sh) = (sh.clone(), sh.clone());
         tokio::spawn(async move {
-            let Some(r) = rotation else {
-                return serving.await;
+            let handler = |i, ip, tx| wt_conn::serve(held.clone(), i, ip, tx);
+            let never = std::future::pending;
+            let serving = wt
+                .iter()
+                .map(|e| wt_server::serve(e, sh.clone(), &handler, never()));
+            let rotating = async {
+                let now = OffsetDateTime::now_utc;
+                match rotation {
+                    Some(r) => wt_server::rotate(&wt, &hashes, now, r, tls::pinned).await,
+                    None => never().await,
+                }
             };
-            let now = OffsetDateTime::now_utc;
-            // The rotation never ends: it stops with the loop.
             tokio::select! {
-                () = serving => {}
-                () = wt_server::rotate(&endpoint, &hashes, now, r, tls::pinned) => {}
+                _ = futures_util::future::join_all(serving) => {}
+                () = rotating => {}
+                _ = wt_stopped => {}
             }
         })
     });
@@ -700,7 +678,7 @@ async fn serve_with<P: Platform>(
     }
     drop(wt_stop);
     if let Some(l) = wt_loop {
-        let _ = l.await; // its endpoint, and so the UDP socket, is dropped with it
+        let _ = l.await; // its endpoints, and so the UDP sockets, are dropped with it
     }
     lock(&sh.refusals).write();
     sh.reg.shutdown_all().await;
@@ -1111,6 +1089,7 @@ pub(crate) mod tests {
     use super::*;
     #[cfg(unix)]
     use jdv_platform_linux::pam::{AuthError, PamBackend};
+    use jdv_transport::wt_config::server_config;
     use std::fs;
     use std::path::Path;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1120,6 +1099,7 @@ pub(crate) mod tests {
     use tokio_rustls::rustls::pki_types::pem::PemObject;
     use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
     use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+    use wtransport::{Endpoint, Identity};
 
     /// An owner whose `Drop` records whether its bytes were all zero by then.
     struct Probe(Vec<u8>, Arc<Mutex<Option<bool>>>);
@@ -2105,6 +2085,43 @@ pub(crate) mod tests {
         welcome_pinned(&f, &tok, hashes[0].into()).await;
     }
 
+    /// With two listen addresses WebTransport is on both: `/transports` names the one pinned certificate, and a
+    /// session reaches `welcome` on each address's UDP port.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn webtransport_is_served_on_every_listen_address() {
+        let dir = std::env::temp_dir().join(format!("jdvd-server-wt-two-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = Config {
+            webtransport: true,
+            ..config(&dir, &[])
+        };
+        tls::server_config(None, &cfg.tls_dir).unwrap(); // makes the pair the test trusts
+        let client = trusting(&cfg.tls_dir.join("cert.pem"));
+        // Each UDP socket is dropped here, for the start to bind.
+        let listeners = vec![tcp_and_udp().await.0, tcp_and_udp().await.0];
+        let addrs: Vec<_> = listeners.iter().map(|l| l.local_addr().unwrap()).collect();
+        let pam = Pam::new(Arc::new(TestPam));
+        let stop = std::future::pending();
+        tokio::spawn(serve_with(
+            listeners,
+            None,
+            cfg,
+            Unsupported,
+            pam,
+            stop,
+            || {},
+        ));
+        for addr in addrs {
+            let (client, dir) = (client.clone(), dir.clone());
+            let f = Fx { addr, client, dir };
+            let tok = token(&f).await;
+            let hashes = pinned_hashes(&f).await;
+            assert_eq!(hashes.len(), 1, "{addr}");
+            welcome_pinned(&f, &tok, hashes[0].into()).await;
+        }
+    }
+
     /// The operator's certificate is not pinned and never replaced: eight days on,
     /// `/transports` names no hash and the listener still serves the operator's certificate.
     #[cfg(unix)]
@@ -2113,7 +2130,8 @@ pub(crate) mod tests {
         let f = wt_start("no-rotation", true).await;
         let (c, k) = (f.dir.join("op-cert.pem"), f.dir.join("op-key.pem"));
         let addr = "127.0.0.1:0".parse().unwrap();
-        let (_, rotation) = wt_endpoint(addr, Some((&c, &k))).await.unwrap();
+        let made = wt_server::endpoints(&[addr], true, Some((&c, &k))).await;
+        let (_, rotation) = made.unwrap();
         assert!(rotation.is_none());
         token(&f).await;
         tokio::time::pause();

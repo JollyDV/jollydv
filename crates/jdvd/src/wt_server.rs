@@ -8,6 +8,7 @@ use std::borrow::Borrow;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,13 +16,14 @@ use jdv_transport::wt_config::server_config;
 use time::OffsetDateTime;
 use tokio::sync::{Notify, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
-use wtransport::{Endpoint, endpoint::IncomingSession, endpoint::endpoint_side::Server, quinn};
+use wtransport::{
+    Endpoint, Identity, endpoint::IncomingSession, endpoint::endpoint_side::Server, quinn,
+};
 
 use crate::login::{lock, now};
+use crate::server::{Shared, Via, refused_start};
 use crate::tls::{PINNED_OVERLAP, Pinned};
-use crate::{
-    server::Shared, server::Via, sessions::Platform, wt_accept::Decision, wt_accept::decide,
-};
+use crate::{sessions::Platform, wt_accept::Decision, wt_accept::decide};
 
 /// From admission to `auth_ok`: the QUIC handshake, the CONNECT and the `auth` message.
 pub const AUTH_DEADLINE: Duration = Duration::from_secs(5);
@@ -125,12 +127,74 @@ pub(crate) fn pinned_endpoint(
     Ok((Endpoint::server(cfg)?, Rotation { pinned, quic }))
 }
 
+impl Rotation {
+    /// One more listener, on UDP `bind`, with the same certificate and the same QUIC configuration, so the same
+    /// Retry token key.
+    fn endpoint(&self, bind: SocketAddr) -> io::Result<Endpoint<Server>> {
+        let mut cfg = server_config(bind, self.pinned.identity.clone_identity());
+        *cfg.quic_config_mut() = self.quic.clone();
+        Endpoint::server(cfg)
+    }
+}
+
+/// The WebTransport listeners: one UDP socket per address of `addrs`, the TCP listeners' own, each with the
+/// operator's pair, or else all with one pinned certificate and what replaces it. A bind that fails refuses the
+/// start, naming the address, and the sockets bound before it are dropped. Only with no `--listen` (`given`
+/// false), an IPv6 address that won't bind is a warning and the others serve without it, as for TCP.
+pub(crate) async fn endpoints(
+    addrs: &[SocketAddr],
+    given: bool,
+    operator: Option<(&Path, &Path)>,
+) -> io::Result<(Vec<Endpoint<Server>>, Option<Rotation>)> {
+    let operator = match operator {
+        Some((cert, key)) => Some(
+            Identity::load_pemfiles(cert, key)
+                .await
+                .map_err(|e| refused_start(format!("webtransport: {}: {e}", cert.display())))?,
+        ),
+        None => None,
+    };
+    let (mut bound, mut rotation) = (Vec::new(), None);
+    for &addr in addrs {
+        let made = if let Some(id) = &operator {
+            Endpoint::server(server_config(addr, id.clone_identity()))
+        } else if let Some(r) = &rotation {
+            Rotation::endpoint(r, addr)
+        } else {
+            let p = crate::tls::pinned(OffsetDateTime::now_utc())
+                .map_err(|e| refused_start(format!("webtransport: no pinned certificate: {e}")))?;
+            pinned_endpoint(addr, p).map(|(endpoint, r)| {
+                rotation = Some(r);
+                endpoint
+            })
+        };
+        match made {
+            // The address only: nothing about the certificate or its key.
+            Ok(endpoint) => {
+                log::info!(target: "jdv::net", "webtransport: listening on udp {addr}");
+                bound.push(endpoint);
+            }
+            Err(e) if !given && addr.is_ipv6() => log::warn!(
+                target: "jdv::net",
+                "webtransport: cannot bind udp {addr}: {e}; serving without it"
+            ),
+            Err(e) => {
+                let why = format!("webtransport: cannot bind udp {addr}: {e}");
+                return Err(refused_start(why));
+            }
+        }
+    }
+    Ok((bound, rotation))
+}
+
 /// Every [`ROTATE_EVERY`], looks at the served certificate's age at `clock()`. From
 /// [`Pinned::announce_due`], `make` makes the next one, which is kept here in
 /// memory only, and `hashes` names both, the served one first. From [`Pinned::due`] the endpoint
 /// takes the next one for new handshakes only and the old key is dropped; `hashes` names the new
 /// one, then the old, and [`PINNED_OVERLAP`] later the new one alone. The listener only ever
-/// serves one certificate, and sessions already open go on. A failure to make or load one keeps
+/// serves one certificate, on every one of `endpoints`, and sessions already open go on. The one exception: when
+/// the reload of some socket fails after others took the new certificate, the sockets serve different
+/// certificates, every one of them named in `hashes`, until a later look has loaded the new one into them all. A failure to make or load one keeps
 /// the served certificate, logs one warning, and is tried again at the next look; a next one
 /// first made when the served one is already due is taken at that same look. A next one that is
 /// itself due, unserved, after a jump of the clock is dropped and never served, and `hashes` names
@@ -138,13 +202,20 @@ pub(crate) fn pinned_endpoint(
 /// keeps the announced next one, named as before and loaded again at the next look, without
 /// `make` being called again. Never ends.
 pub(crate) async fn rotate(
-    endpoint: &Endpoint<Server>,
+    endpoints: &[impl Borrow<Endpoint<Server>>],
     hashes: &watch::Sender<Vec<[u8; 32]>>,
     clock: impl Fn() -> OffsetDateTime,
     r: Rotation,
     make: impl FnMut(OffsetDateTime) -> io::Result<Pinned>,
 ) {
-    rotate_with(hashes, clock, r, make, |q, p| reload(endpoint, q, p)).await;
+    // Each socket's reload; one that fails leaves the next one announced, and every socket is loaded again
+    // at the next look.
+    let load = |q: &quinn::ServerConfig, p: &Pinned| {
+        let loaded = endpoints.iter().map(|e| reload(e.borrow(), q, p));
+        let last = loaded.collect::<io::Result<Vec<_>>>()?.pop();
+        last.ok_or_else(|| io::Error::other("no listener"))
+    };
+    rotate_with(hashes, clock, r, make, load).await;
 }
 
 /// [`rotate`], with `load` in place of the endpoint's reload: it takes the QUIC configuration in
@@ -232,7 +303,7 @@ mod tests {
     use tokio::{task::JoinHandle, time::advance, time::timeout};
     use wtransport::error::{ConnectingError, ConnectionError};
     use wtransport::tls::Sha256Digest;
-    use wtransport::{ClientConfig, Connection, Identity, endpoint::endpoint_side::Client};
+    use wtransport::{ClientConfig, Connection, endpoint::endpoint_side::Client};
 
     const LONG: Duration = Duration::from_secs(10);
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -457,6 +528,74 @@ mod tests {
         assert_eq!((f.p.calls.load(SeqCst), f.held()), (2, (64, 1)));
     }
 
+    /// Two listen addresses give two UDP sockets with the one pinned certificate, and a session opens on each;
+    /// both feed the one admission table.
+    #[tokio::test]
+    async fn two_addresses_give_two_sockets_and_a_session_opens_on_each() {
+        let lo = SocketAddr::new(LOOPBACK, 0);
+        let (sockets, rotation) = endpoints(&[lo, lo], true, None).await.unwrap();
+        assert_eq!(sockets.len(), 2);
+        let hash = Sha256Digest::new(rotation.expect("a pinned certificate").pinned.sha256);
+        let dir = std::env::temp_dir().join(format!("jdvd-wt-two-{}", std::process::id()));
+        let sh = Arc::new(Shared::bare(&dir));
+        let (c, mut open) = (client(LOOPBACK, [hash]), Vec::new());
+        for e in sockets {
+            let port = e.local_addr().unwrap().port();
+            let handler = |i, _, tx| stub(Probe::default(), false, i, tx);
+            tokio::spawn(serve(e, sh.clone(), handler, std::future::pending()));
+            let url = format!("https://127.0.0.1:{port}/wt");
+            open.push((port, timeout(LONG, c.connect(url)).await.unwrap().unwrap()));
+        }
+        assert_ne!(open[0].0, open[1].0);
+        assert_eq!(lock(&sh.limits).count(), 2);
+    }
+
+    /// A UDP port already in use fails the start, with the address in the error and status 2. Only with no
+    /// `--listen` is an IPv6 address that won't bind passed over.
+    #[tokio::test]
+    async fn a_udp_port_in_use_fails_the_start_naming_the_address() {
+        let free = SocketAddr::new(LOOPBACK, 0);
+        let held = std::net::UdpSocket::bind(free).unwrap();
+        let taken = held.local_addr().unwrap();
+        let e = endpoints(&[free, taken], true, None).await.err();
+        let e = e.expect("started on a port in use");
+        assert!(crate::server::no_restart(&e), "{e}");
+        let named = format!("webtransport: cannot bind udp {taken}: ");
+        assert!(e.to_string().starts_with(&named), "{e}");
+        // A host with no IPv6 has nothing to hold here.
+        let Ok(held) = std::net::UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0)) else {
+            return;
+        };
+        let taken = held.local_addr().unwrap();
+        let (sockets, _) = endpoints(&[free, taken], false, None).await.unwrap();
+        assert_eq!(sockets.len(), 1);
+        let e = endpoints(&[free, taken], true, None).await.err();
+        let e = e.expect("started on a port in use");
+        assert!(e.to_string().contains(&format!("udp {taken}")), "{e}");
+    }
+
+    /// The IPv4 and the IPv6 wildcard address each get a UDP socket on one port, and a session opens over IPv6:
+    /// an IPv6 socket takes IPv6 only, whatever the host's setting.
+    #[tokio::test]
+    async fn both_wildcard_addresses_bind_udp_on_one_port() {
+        use std::net::Ipv6Addr;
+        // A host with no IPv6 has nothing to bind here.
+        if std::net::UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_err() {
+            return;
+        }
+        let v4 = [(Ipv4Addr::UNSPECIFIED, 0).into()];
+        let (v4, _) = endpoints(&v4, true, None).await.unwrap();
+        let port = v4[0].local_addr().unwrap().port();
+        let v6 = [(Ipv6Addr::UNSPECIFIED, port).into()];
+        let (mut v6, rotation) = endpoints(&v6, true, None).await.unwrap();
+        let hash = Sha256Digest::new(rotation.unwrap().pinned.sha256);
+        let f = Fx::on(v6.remove(0), hash.clone(), false);
+        let c = client(Ipv6Addr::LOCALHOST.into(), [hash]);
+        let url = format!("https://[{}]:{port}/wt", Ipv6Addr::LOCALHOST);
+        timeout(LONG, c.connect(url)).await.unwrap().unwrap();
+        assert_eq!(f.p.calls.load(SeqCst), 1);
+    }
+
     /// `decide` keeps no `expect(dead_code)` of its own: `serve` is its only caller.
     #[test]
     fn decide_waits_on_no_task() {
@@ -487,7 +626,7 @@ mod tests {
         let (endpoint, r) = pinned_endpoint(SocketAddr::new(LOOPBACK, 0), first).unwrap();
         let endpoint = Arc::new(endpoint);
         let f = Fx::on(endpoint.clone(), hash, true);
-        tokio::spawn(async move { rotate(&endpoint, &tx, clock, r, make).await });
+        tokio::spawn(async move { rotate(&[endpoint], &tx, clock, r, make).await });
         settle().await;
         (f, rx)
     }
@@ -615,6 +754,37 @@ mod tests {
         assert_eq!(*rx.borrow_and_update(), [*new.as_ref()]);
         f.connect(&client(LOOPBACK, [new])).await.unwrap();
         assert!(!rx.has_changed().unwrap());
+    }
+
+    /// A rotation reaches every listener: two sockets on the one pinned certificate both serve the new one
+    /// after the change, and both refuse a client pinned to the old one alone.
+    #[tokio::test]
+    async fn a_rotation_reaches_every_listener() {
+        let (clock, t0) = (wall(), Instant::now());
+        let first = crate::tls::pinned(clock()).unwrap();
+        let next = crate::tls::pinned(clock() + PINNED_ANNOUNCE).unwrap();
+        let (old, new) = (first.sha256, Sha256Digest::new(next.sha256));
+        let (tx, mut rx) = watch::channel(vec![old]);
+        let lo = SocketAddr::new(LOOPBACK, 0);
+        let (a, r) = pinned_endpoint(lo, first).unwrap();
+        let sockets = [Arc::new(a), Arc::new(r.endpoint(lo).unwrap())];
+        let on = |e: &Arc<Endpoint<Server>>| Fx::on(e.clone(), Sha256Digest::new(old), true);
+        let fx = sockets.each_ref().map(on);
+        let mut next = Some(next);
+        let make = move |_| Ok(next.take().expect("made once"));
+        tokio::spawn(async move { rotate(&sockets, &tx, clock, r, make).await });
+        settle().await;
+        for f in &fx {
+            drop(f.connect(&f.client).await.unwrap());
+        }
+        jump(t0, PINNED_ANNOUNCE.unsigned_abs() + Duration::from_secs(1)).await;
+        jump(t0, PINNED_ROTATE.unsigned_abs() + Duration::from_secs(1)).await;
+        assert_eq!(*rx.borrow_and_update(), [*new.as_ref(), old]);
+        for f in &fx {
+            let pinned_to_old = f.connect(&f.client).await;
+            assert!(refused(pinned_to_old), "port {}", f.port);
+            f.connect(&client(LOOPBACK, [new.clone()])).await.unwrap();
+        }
     }
 
     /// Whether the attempt ended on the client's own check of the server's certificate: a TLS
