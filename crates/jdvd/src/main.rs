@@ -101,6 +101,7 @@ const HELP: &str = "usage: jdvd [flags]
   --listen ADDR:PORT      an address and port to serve on; may be given more than once (default: loopback, port 8443)
   --tls-cert PATH         PEM certificate, with --tls-key (default: self-signed)
   --tls-key PATH          PEM private key, with --tls-cert
+  --self-signed-ok        serve beyond loopback on the built-in self-signed certificate (default: refused)
   --openh264-path PATH    libopenh264 (default: /usr/lib/jdv/libopenh264.so)
                           OpenH264 Video Codec provided by Cisco Systems, Inc.
   --web-dir DIR           the web bundle (default: web/dist)
@@ -433,7 +434,7 @@ fn service_log(
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug)]
 enum StartError {
-    /// An unknown flag, or a missing or malformed value.
+    /// An unknown flag, a missing or malformed value, or flags the start refuses together.
     BadFlag,
     /// A data or TLS directory `checked_dir` refused, or could not create or read.
     DataDir,
@@ -528,6 +529,8 @@ fn start_error(foreground: bool, why: StartError, e: &str) -> ! {
 
 struct Opts {
     cfg: server::Config,
+    /// `--self-signed-ok`: the operator accepts serving beyond loopback on the built-in certificate.
+    self_signed_ok: bool,
     layout: String,
     worker: PathBuf,
     #[cfg(all(feature = "spike", unix))]
@@ -581,6 +584,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
     let (mut layout, mut cert, mut key) = ("us".to_owned(), None, None);
     let mut worker = beside(&exe, "jdv-session-worker", EXE_SUFFIX);
     let (mut quota_transfers, mut quota_gib) = (None, None);
+    let mut self_signed_ok = false;
     #[cfg(all(feature = "spike", unix))]
     let mut spike = false;
     #[cfg(windows)]
@@ -604,6 +608,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
             }
             "--allow-root" => {
                 cfg.allow_root = true;
+                continue;
+            }
+            "--self-signed-ok" => {
+                self_signed_ok = true;
                 continue;
             }
             #[cfg(windows)]
@@ -731,6 +739,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
     })?;
     Ok(Some(Opts {
         cfg,
+        self_signed_ok,
         layout,
         worker,
         #[cfg(all(feature = "spike", unix))]
@@ -870,6 +879,7 @@ async fn main() -> std::io::Result<()> {
     let in_foreground = wants_foreground(&args);
     let Opts {
         cfg,
+        self_signed_ok,
         layout,
         worker,
         #[cfg(all(feature = "spike", unix))]
@@ -912,6 +922,17 @@ async fn main() -> std::io::Result<()> {
             },
             chosen,
         );
+    }
+    // Beyond loopback on the built-in certificate is the operator's choice: without it nothing is bound and no
+    // certificate is made.
+    if let Some(why) = tls::exposure_refusal(&cfg.listen, cfg.tls_cert.is_some(), self_signed_ok) {
+        #[cfg(windows)]
+        start_error(foreground, StartError::BadFlag, &why);
+        #[cfg(unix)]
+        {
+            eprintln!("jdvd: {why}");
+            std::process::exit(2);
+        }
     }
     // Before the TLS key or anything else there is read or written.
     #[cfg(windows)]
@@ -1202,6 +1223,24 @@ mod tests {
         assert!(selftest < data);
     }
 
+    /// The refusal to serve beyond loopback on the built-in certificate comes before a data directory, and so
+    /// the TLS directory, is touched, and before the server runs.
+    #[test]
+    fn the_exposure_refusal_comes_before_a_data_directory_is_touched() {
+        let src =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs"))
+                .unwrap();
+        let after = src.split("async fn main()").nth(1).unwrap();
+        let text = after.split("\n}\n").next().unwrap();
+        let at = |what: &str| {
+            text.find(what)
+                .unwrap_or_else(|| panic!("main has no {what}"))
+        };
+        let refusal = at("tls::exposure_refusal(");
+        assert!(refusal < at("data_dirs("));
+        assert!(refusal < at("server::run("));
+    }
+
     fn p(a: &[&str]) -> Result<Option<Opts>, String> {
         parse(a.iter().map(|s| s.to_string()))
     }
@@ -1489,6 +1528,21 @@ mod tests {
     }
 
     #[test]
+    fn self_signed_ok_is_off_until_given() {
+        assert!(!p(&[]).unwrap().unwrap().self_signed_ok);
+        let o = p(&["--self-signed-ok", "--max-fps", "5"]).unwrap().unwrap();
+        assert!(o.self_signed_ok);
+        assert_eq!(o.cfg.lifecycle.max_fps, 5, "it takes no value");
+    }
+
+    #[test]
+    fn help_lists_self_signed_ok() {
+        let line = "\n  --self-signed-ok        serve beyond loopback on the built-in self-signed certificate \
+            (default: refused)\n";
+        assert!(help().contains(line), "{}", help());
+    }
+
+    #[test]
     fn help_lists_listen() {
         let line = "\n  --listen ADDR:PORT      an address and port to serve on; may be given more than once \
             (default: loopback, port 8443)\n";
@@ -1689,10 +1743,11 @@ mod tests {
     fn help_names_every_flag() {
         assert!(p(&["--max-fps", "1", "--help"]).unwrap().is_none());
         let spike = cfg!(all(feature = "spike", unix)).then_some(&"--spike");
-        for f in VALUE_FLAGS
-            .iter()
-            .chain(spike)
-            .chain(&["--allow-root", "--help"])
+        for f in
+            VALUE_FLAGS
+                .iter()
+                .chain(spike)
+                .chain(&["--allow-root", "--self-signed-ok", "--help"])
         {
             assert!(help().contains(&format!("  {f} ")), "{f}");
         }

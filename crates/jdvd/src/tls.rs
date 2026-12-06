@@ -7,6 +7,7 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -32,6 +33,25 @@ pub fn source_body(url: &str) -> String {
         "repository: {url}\nversion: {}\n",
         env!("CARGO_PKG_VERSION")
     )
+}
+
+/// Why jdvd won't start on these listen addresses: one of them is not loopback, the certificate would be the
+/// built-in self-signed one (`operator_certificate` is false) and the operator hasn't `accepted` that with
+/// `--self-signed-ok`. A browser can't tell that certificate from an impostor's, so beyond loopback it is the
+/// operator's choice. The message names the first such address and both ways out; `None` when the start may go on.
+pub fn exposure_refusal(
+    listen: &[SocketAddr],
+    operator_certificate: bool,
+    accepted: bool,
+) -> Option<String> {
+    if operator_certificate || accepted {
+        return None;
+    }
+    let beyond = listen.iter().find(|a| !a.ip().is_loopback())?;
+    Some(format!(
+        "--listen {beyond}: serving beyond loopback needs a certificate: give --tls-cert with --tls-key, or \
+         accept the built-in self-signed certificate with --self-signed-ok"
+    ))
 }
 
 /// Builds the server config from `operator` (certificate and key PEM paths) if given, else from
@@ -246,6 +266,61 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         Scratch(d)
+    }
+
+    /// Port 8443 of an address given as numbers.
+    fn on(ip: impl Into<std::net::IpAddr>) -> SocketAddr {
+        SocketAddr::new(ip.into(), 8443)
+    }
+
+    #[test]
+    fn loopback_only_is_never_refused() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        let lo = [on(Ipv4Addr::LOCALHOST), on(Ipv6Addr::LOCALHOST)];
+        let other = on(Ipv4Addr::new(127, 9, 9, 9));
+        for (operator, accepted) in [(false, false), (true, false), (false, true)] {
+            assert_eq!(exposure_refusal(&lo, operator, accepted), None);
+            assert_eq!(exposure_refusal(&[other], operator, accepted), None);
+        }
+    }
+
+    /// An address beyond loopback, the wildcard ones included, is refused on the built-in certificate until
+    /// the operator accepts it or gives a certificate.
+    #[test]
+    fn beyond_loopback_needs_a_certificate_or_the_operators_word() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 7);
+        // The IPv4 loopback address in its IPv6-mapped form is not loopback here: refusing is the safe side.
+        let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+        let beyond = [
+            on(mapped),
+            on(Ipv4Addr::new(192, 0, 2, 7)),
+            on(Ipv4Addr::UNSPECIFIED),
+            on(Ipv6Addr::UNSPECIFIED),
+            on(v6),
+        ];
+        for addr in beyond {
+            let listen = [on(Ipv4Addr::LOCALHOST), addr];
+            assert!(exposure_refusal(&listen, false, false).is_some(), "{addr}");
+            assert_eq!(exposure_refusal(&listen, true, false), None, "{addr}");
+            assert_eq!(exposure_refusal(&listen, false, true), None, "{addr}");
+        }
+    }
+
+    #[test]
+    fn the_refusal_names_the_first_address_beyond_loopback_and_both_ways_out() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        let first = on(Ipv4Addr::new(192, 0, 2, 7));
+        let listen = [on(Ipv4Addr::LOCALHOST), first, on(Ipv6Addr::UNSPECIFIED)];
+        let why = exposure_refusal(&listen, false, false).expect("refused");
+        assert_eq!(
+            why,
+            format!(
+                "--listen {first}: serving beyond loopback needs a certificate: give --tls-cert with --tls-key, \
+                 or accept the built-in self-signed certificate with --self-signed-ok"
+            )
+        );
+        assert!(!why.contains("[::]"), "{why}");
     }
 
     #[cfg(unix)]

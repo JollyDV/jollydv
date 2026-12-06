@@ -14,6 +14,7 @@
 #   --listen ADDR:PORT      an address and port to serve on; may be given more than once (default: loopback, port 8443)
 #   --tls-cert PATH         PEM certificate, with --tls-key (default: self-signed)
 #   --tls-key PATH          PEM private key, with --tls-cert
+#   --self-signed-ok        serve beyond loopback on the built-in self-signed certificate (default: refused)
 #   --openh264-path PATH    leave this alone: the agent and jdv-openh264 use the fixed path
 #                           /usr/lib/jdv/libopenh264.so, so pointing jdvd elsewhere makes it offer H.264
 #                           that the agent can't encode, or hide H.264 that it can.
