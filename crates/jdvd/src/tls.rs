@@ -54,6 +54,10 @@ pub fn exposure_refusal(
     ))
 }
 
+/// The file beside the built-in pair that lists the names its certificate was made for, one a line.
+#[cfg(unix)]
+const NAMES: &str = "names";
+
 /// The names the built-in certificate is made for, each once: the host's name when it is read and is a DNS name,
 /// `localhost`, then each listen address that is an address and not a wildcard, in their order.
 pub(crate) fn own_names(host: Option<&str>, listen: &[SocketAddr]) -> Vec<String> {
@@ -90,9 +94,10 @@ fn host_name() -> Option<String> {
     return std::env::var("COMPUTERNAME").ok();
 }
 
-/// Builds the server config from `operator` (certificate and key PEM paths) if given, else from
-/// the self-signed pair in `dir`, making it first when it is not there: for the host's name, `localhost` and
-/// the `listen` addresses ([`own_names`]).
+/// Builds the server config from `operator` (certificate and key PEM paths) if given, else from the self-signed
+/// pair in `dir`. That pair is made for the host's name, `localhost` and the `listen` addresses ([`own_names`]):
+/// on unix it is made when it is not there and again when the names it was made for, listed in the file `names`
+/// beside it, are not these; on Windows it is made when it is not there (win_tls.rs).
 pub fn server_config(
     operator: Option<(&Path, &Path)>,
     dir: &Path,
@@ -117,17 +122,23 @@ fn config_for(
         }
         #[cfg(unix)]
         None => {
-            if own.0.exists() && own.1.exists() {
-                eprintln!(
-                    "jdvd: TLS: using self-signed certificate {}",
-                    own.0.display()
-                );
-            } else {
+            let found = own.0.exists() && own.1.exists();
+            let made_for = fs::read_to_string(dir.join(NAMES)).ok();
+            let new = !found || made_for.as_deref() != Some(&listed(names));
+            if new {
                 generate(dir, &own.0, &own.1, names)?;
-                eprintln!(
-                    "jdvd: TLS: no certificate supplied; made a self-signed one in {} (browsers will warn; pass --tls-cert and --tls-key to use your own)",
-                    dir.display()
-                );
+            }
+            let (was, at) = (own.0.display(), dir.display());
+            let own_pair = "browsers will warn; pass --tls-cert and --tls-key to use your own";
+            match (new, found) {
+                (false, _) => eprintln!("jdvd: TLS: using self-signed certificate {was}"),
+                (true, false) => eprintln!(
+                    "jdvd: TLS: no certificate supplied; made a self-signed one in {at} ({own_pair})"
+                ),
+                (true, true) => eprintln!(
+                    "jdvd: TLS: the self-signed certificate in {at} doesn't list the names wanted now, this \
+                     host's and the listen addresses; made a new one ({own_pair})"
+                ),
             }
             (fs::read(&own.0)?, fs::read(&own.1)?)
         }
@@ -231,8 +242,15 @@ fn warn_if_shared(key: &Path) {
     }
 }
 
-/// Makes the TLS directory 0700 if it is missing, then writes a fresh pair for `names` there with
-/// [`write_pair`], each file 0600.
+/// The text of the `names` file for `names`: one a line.
+#[cfg(unix)]
+fn listed(names: &[String]) -> String {
+    names.iter().map(|n| format!("{n}\n")).collect()
+}
+
+/// Makes the TLS directory 0700 if it is missing, then writes a fresh pair for `names` there with [`write_pair`]
+/// and, last, the list of those names, each file 0600. The old list goes first, so a crash on the way leaves no
+/// list, and the next start writes again.
 #[cfg(unix)]
 fn generate(dir: &Path, cert: &Path, key: &Path, names: &[String]) -> io::Result<()> {
     use std::fs::OpenOptions;
@@ -242,39 +260,50 @@ fn generate(dir: &Path, cert: &Path, key: &Path, names: &[String]) -> io::Result
         .mode(0o700)
         .create(dir)?;
     // create_new refuses to follow a planted symlink.
-    write_pair(cert, key, names, |tmp| {
+    let create = |tmp: &Path| {
         OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(tmp)
-    })
+    };
+    let list = dir.join(NAMES);
+    match fs::remove_file(&list) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    write_pair(cert, key, names, create)?;
+    put(&list, listed(names).as_bytes(), &create)
 }
 
-/// Writes a fresh self-signed pair for `names`, replacing any half-present one. Each file is made by `create`
-/// at a temporary name, written, synced and renamed into place, key first: a crash leaves no
-/// truncated file, and a missing `cert.pem` makes the next start write again.
+/// Writes `bytes` to `path`: the file is made by `create` at a temporary name, written, synced and renamed into
+/// place, so a crash leaves no truncated file.
+fn put(path: &Path, bytes: &[u8], create: &impl Fn(&Path) -> io::Result<File>) -> io::Result<()> {
+    use std::io::Write;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut f = create(Path::new(&tmp))?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(&tmp, path)
+}
+
+/// Writes a fresh self-signed pair for `names`, replacing any half-present one. Each file goes through [`put`],
+/// key first: a crash leaves no truncated file, and a missing `cert.pem` makes the next start write again.
 pub(crate) fn write_pair(
     cert: &Path,
     key: &Path,
     names: &[String],
     create: impl Fn(&Path) -> io::Result<File>,
 ) -> io::Result<()> {
-    use std::io::Write;
     let ck = rcgen::generate_simple_self_signed(names).map_err(other)?;
     let _ = fs::remove_file(cert);
-    for (path, pem) in [(key, ck.signing_key.serialize_pem()), (cert, ck.cert.pem())] {
-        let tmp = path.with_extension("pem.tmp");
-        match fs::remove_file(&tmp) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        let mut f = create(&tmp)?;
-        f.write_all(pem.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)?;
-    }
-    Ok(())
+    put(key, ck.signing_key.serialize_pem().as_bytes(), &create)?;
+    put(cert, ck.cert.pem().as_bytes(), &create)
 }
 
 /// A server config for tests: the self-signed pair in `dir` on unix; on Windows, whose own pair
@@ -386,7 +415,16 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names.len(), 2, "no temporary files left: {names:?}");
+        assert_eq!(
+            names.len(),
+            3,
+            "the pair and its names, no temporary file: {names:?}"
+        );
+        let m = fs::metadata(dir.join("names"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(m & 0o777, 0o600, "names");
         server_config(None, &dir, &[]).unwrap();
         assert_eq!(cert, fs::read(dir.join("cert.pem")).unwrap());
     }
@@ -457,6 +495,86 @@ mod tests {
         let held = names_in(&s.0.join("cert.pem"));
         let (v4, v6) = (format!("ip:{v4}"), format!("ip:{v6}"));
         assert_eq!(held, ["dns:box-7", "dns:localhost", &v4, &v6]);
+    }
+
+    /// The names the pair was made for are listed beside it, one a line.
+    #[cfg(unix)]
+    fn listed_in(dir: &Path) -> String {
+        fs::read_to_string(dir.join("names")).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_list_remakes_the_pair_and_an_unchanged_one_keeps_the_key() {
+        let s = scratch("names-changed");
+        let (listen, [v4, v6]) = two_addresses();
+        let key = || fs::read(s.0.join("key.pem")).unwrap();
+        let one = own_names(Some("box-7"), &listen[..1]);
+        config_for(None, &s.0, &one).unwrap();
+        assert_eq!(listed_in(&s.0), format!("box-7\nlocalhost\n{v4}\n"));
+        let first = key();
+        config_for(None, &s.0, &one).unwrap();
+        assert_eq!(key(), first, "the same list keeps the pair");
+        // One address more, then one name less: each is another list.
+        let more = own_names(Some("box-7"), &listen);
+        for (other, n) in [(more, 4), (own_names(None, &listen[..1]), 2)] {
+            let before = key();
+            config_for(None, &s.0, &other).unwrap();
+            assert_ne!(key(), before, "{other:?}");
+            let held = names_in(&s.0.join("cert.pem"));
+            let named = |(h, o): (&String, &String)| h.split_once(':').unwrap().1 == o;
+            assert!(
+                held.len() == n && held.iter().zip(&other).all(named),
+                "{held:?}"
+            );
+        }
+        assert_eq!(listed_in(&s.0), format!("localhost\n{v4}\n"));
+        assert!(!listed_in(&s.0).contains(&v6));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_names_file_remakes_the_pair() {
+        let s = scratch("names-missing");
+        let names = own_names(Some("box-7"), &[]);
+        config_for(None, &s.0, &names).unwrap();
+        let first = fs::read(s.0.join("key.pem")).unwrap();
+        fs::remove_file(s.0.join("names")).unwrap();
+        config_for(None, &s.0, &names).unwrap();
+        assert_ne!(fs::read(s.0.join("key.pem")).unwrap(), first);
+        assert_eq!(listed_in(&s.0), "box-7\nlocalhost\n");
+    }
+
+    /// A temporary file left by a start that died on the way is cleared, and the start succeeds.
+    #[cfg(unix)]
+    #[test]
+    fn leftover_temporary_files_are_cleared() {
+        let s = scratch("names-leftover");
+        for left in ["key.pem.tmp", "cert.pem.tmp", "names.tmp"] {
+            fs::write(s.0.join(left), "half").unwrap();
+        }
+        let names = own_names(Some("box-7"), &[]);
+        config_for(None, &s.0, &names).unwrap();
+        let mut files: Vec<_> = fs::read_dir(&s.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["cert.pem", "key.pem", "names"]);
+        assert_eq!(listed_in(&s.0), "box-7\nlocalhost\n");
+    }
+
+    /// The operator's certificate is served as it is, whatever the names, and no list is written.
+    #[test]
+    fn the_operators_certificate_is_not_remade() {
+        let s = scratch("names-operator");
+        let ck = rcgen::generate_simple_self_signed(vec!["example.test".to_string()]).unwrap();
+        let (c, k) = (s.0.join("c.pem"), s.0.join("k.pem"));
+        fs::write(&c, ck.cert.pem()).unwrap();
+        fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
+        config_for(Some((&c, &k)), &s.0, &own_names(Some("box-7"), &[])).unwrap();
+        assert_eq!(fs::read_to_string(&c).unwrap(), ck.cert.pem());
+        assert!(!s.0.join("names").exists());
     }
 
     #[cfg(unix)]
