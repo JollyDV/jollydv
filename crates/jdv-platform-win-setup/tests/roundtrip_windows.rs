@@ -143,6 +143,23 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// `icacls /setowner` on `path` (with `tree`, on everything under it), else a panic with each try's output. A file just
+/// copied can be held for a moment, as the hosted runner's scan of a new file does: try five times, three seconds apart,
+/// and with /C report every file that fails.
+#[rustfmt::skip]
+fn set_owner(path: &Path, owner: &str, tree: bool) {
+    let mut args = vec![utf8(path), "/setowner", owner, "/C", "/Q"];
+    if tree { args.push("/T"); }
+    let mut tries = Vec::new();
+    let done = (0..5).any(|i| {
+        if i > 0 { std::thread::sleep(Duration::from_secs(3)); }
+        let (ok, out) = tool("icacls.exe", &args);
+        tries.push(out);
+        ok
+    });
+    assert!(done, "icacls /setowner {owner} on {}: {tries:?}", path.display());
+}
+
 /// A copy of the source that preflight accepts: owned by Administrators, SYSTEM and Administrators alone.
 #[rustfmt::skip]
 fn protected_copy(source: &Path) -> Scratch {
@@ -151,16 +168,7 @@ fn protected_copy(source: &Path) -> Scratch {
     let grant = ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/T", "/Q"];
     let (ok, out) = tool("icacls.exe", &[&[utf8(&copy.0)][..], &grant].concat());
     assert!(ok, "protect the copy: {out}");
-    // A file just copied can be held for a moment (a scan of a new script, say): try a few times, and with /C list
-    // every file that fails, not only the first.
-    let mut tries = Vec::new();
-    let owned = (0..5).any(|i| {
-        if i > 0 { std::thread::sleep(Duration::from_secs(3)); }
-        let (ok, out) = tool("icacls.exe", &[utf8(&copy.0), "/setowner", "*S-1-5-32-544", "/T", "/C", "/Q"]);
-        tries.push(out);
-        ok
-    });
-    assert!(owned, "own the copy: {tries:?}");
+    set_owner(&copy.0, "*S-1-5-32-544", true);
     copy
 }
 
@@ -361,10 +369,12 @@ fn the_windows_round_trip() {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     let (user, password) = (format!("jdvrt{}", std::process::id()), format!("Jr-{nanos:08x}9Z"));
     assert!(tool("net.exe", &["user", &user, &password, "/add"]).0, "a standard user");
-    let owned = tool("icacls.exe", &[utf8(&copy.0.join("jdvd.exe")), "/setowner", &user, "/Q"]).0;
-    let result = std::panic::catch_unwind(|| refused(&copy.0, "a source file owned by a user"));
+    let result = std::panic::catch_unwind(|| {
+        set_owner(&copy.0.join("jdvd.exe"), &user, false);
+        refused(&copy.0, "a source file owned by a user");
+    });
     tool("net.exe", &["user", &user, "/delete"]);
-    assert!(owned && result.is_ok(), "icacls /setowner, or the refusal, failed");
+    assert!(result.is_ok(), "icacls /setowner to a standard user, or the refusal, failed (its message is above)");
 
     // The virtual display's part: only where the runner allows a driver install.
     if std::env::var("JDV_SETUP_ROUNDTRIP_VDD").as_deref() != Ok("1") { println!("skipped: JDV_SETUP_ROUNDTRIP_VDD unset"); return; }
