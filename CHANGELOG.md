@@ -18,6 +18,8 @@ All notable changes to JollyDV are listed here. To install it, see
   exits, as it does when the client stays. Before, only `install.ps1 -VirtualDisplay Off` brought them back.
 - The installer compares the build's commit as well as its version, so a newer development build of the same
   version upgrades in place and replaces the files, instead of only reconfiguring the service (#13).
+- `jdv-setup.exe` loads the DLLs it imports from System32 alone, never from the folder it runs from (the linker's
+  `/DEPENDENTLOADFLAG`), as it already did for every DLL it loads later.
 
 ## v0.2.0-beta.4 (unreleased)
 
