@@ -14,7 +14,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use data_encoding::BASE64URL_NOPAD;
-use http::header::{ALLOW, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
+use http::header::{ALLOW, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderValue, Method, Request, Response, StatusCode as S};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
@@ -1059,6 +1059,11 @@ async fn route<P: Platform>(
     if r.status() == S::SWITCHING_PROTOCOLS {
         // No `Done`: the 101 stays under the response rules until `ws` gets the stream.
         return Ok(r.map(|b| Full::new(Bytes::from(b)).boxed()));
+    }
+    // A source holding half its cap or more (4 of 8, 32 of 64) gives this slot back after the response.
+    if lock(&sh.limits).near_cap(ip.into(), sh.router.trusted.contains(ip)) {
+        r.headers_mut()
+            .insert(CONNECTION, HeaderValue::from_static("close"));
     }
     // The wrapped body hides its size from hyper, which would else send it chunked. A HEAD's
     // empty body keeps the length the bundle set, the GET's (RFC 9110 §8.6).
@@ -2419,6 +2424,60 @@ pub(crate) mod tests {
         let a = format!("{}/24", std::net::Ipv4Addr::new(192, 0, 2, 0));
         let two = Trusted::parse([a, std::net::Ipv6Addr::LOCALHOST.to_string()]).unwrap();
         assert_eq!(trusted_line(&two), "trusted sources: 2 ranges");
+    }
+
+    /// A TLS connection from `127.0.0.{n}`.
+    async fn tls_from(f: &Fx, n: u8) -> TlsStream<TcpStream> {
+        let name = ServerName::try_from("localhost").unwrap();
+        f.client
+            .connect(name, connect_from(f, n).await)
+            .await
+            .unwrap()
+    }
+
+    /// Sends `req` on `t` and gives the response's head, lower-cased.
+    async fn head_of(t: &mut TlsStream<TcpStream>, req: &str) -> String {
+        t.write_all(req.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        while !got.ends_with(b"\r\n\r\n") {
+            got.push(t.read_u8().await.unwrap());
+        }
+        String::from_utf8(got).unwrap().to_ascii_lowercase()
+    }
+
+    /// At three held connections a source's plain response keeps its connection; at four it closes it.
+    /// A 101 is never closed by the rule.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_source_at_half_its_cap_gets_its_plain_responses_closed() {
+        let f = start("near-cap", false).await;
+        let get = "GET /source HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let mut held = Vec::new();
+        for _ in 0..3 {
+            held.push(tls_from(&f, 5).await);
+        }
+        let h = head_of(&mut held[2], get).await;
+        assert!(
+            h.starts_with("http/1.1 200") && !h.contains("connection: close"),
+            "{h}"
+        );
+        assert!(!closes_within(&mut held[2], Duration::from_millis(300)).await);
+        held.push(tls_from(&f, 5).await);
+        let h = head_of(&mut held[3], get).await;
+        assert!(h.contains("connection: close"), "{h}");
+        assert!(closes_within(&mut held[3], Duration::from_secs(2)).await);
+        for _ in 0..2 {
+            held.push(tls_from(&f, 5).await);
+        }
+        let key = data_encoding::BASE64.encode(&[7u8; 16]);
+        let ws = format!(
+            "GET /ws HTTP/1.1\r\nHost: localhost\r\nOrigin: https://localhost\r\nUpgrade: websocket\r\nConnection: upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n"
+        );
+        let h = head_of(&mut held[5], &ws).await;
+        assert!(
+            h.starts_with("http/1.1 101") && !h.contains("connection: close"),
+            "{h}"
+        );
     }
 
     /// A trusted address holds a ninth unauthenticated connection; another address doesn't.

@@ -99,13 +99,7 @@ impl Limits {
             "a trusted arrival in a table built without trust"
         );
         let mine = self.held(src, trusted);
-        if mine
-            >= if trusted {
-                PER_TRUSTED_SOURCE
-            } else {
-                PER_SOURCE
-            }
-        {
+        if mine >= cap(trusted) {
             return Admit::Refused;
         }
         let mut evicted = None;
@@ -131,9 +125,23 @@ impl Limits {
         Admit::Accepted { id, evicted }
     }
 
+    /// Whether `src` holds half its cap of `trusted` connections or more (4 of 8, 32 of 64).
+    pub fn near_cap(&self, src: Source, trusted: bool) -> bool {
+        self.held(src, trusted) * 2 >= cap(trusted)
+    }
+
     /// Frees the slot: the connection authenticated or closed. Unknown ids (evicted) are ignored.
     pub fn release(&mut self, id: u64) {
         self.conns.retain(|c| c.0 != id);
+    }
+}
+
+/// The most connections one source holds of its trusted, or of its untrusted, ones.
+fn cap(trusted: bool) -> usize {
+    if trusted {
+        PER_TRUSTED_SOURCE
+    } else {
+        PER_SOURCE
     }
 }
 
@@ -515,6 +523,25 @@ mod tests {
         // The /48 holds 65 in all but 1 untrusted: source 1, with 2, is the largest holder.
         assert_eq!(evicted(l.admit(src(1000), true)), Some(first1));
         assert!(holds(&l, &[lone]));
+    }
+
+    #[test]
+    fn a_source_is_near_its_cap_from_half_of_it() {
+        let mut l = wide();
+        for _ in 0..3 {
+            id(l.admit(src(1), false));
+        }
+        assert!(!l.near_cap(src(1), false));
+        id(l.admit(src(1), false));
+        assert!(l.near_cap(src(1), false));
+        // Its trusted connections are counted apart, against 64.
+        for _ in 0..31 {
+            id(l.admit(src(1), true));
+        }
+        assert!(!l.near_cap(src(1), true));
+        id(l.admit(src(1), true));
+        assert!(l.near_cap(src(1), true));
+        assert!(!l.near_cap(src(2), false));
     }
 
     #[tokio::test(start_paused = true)]
