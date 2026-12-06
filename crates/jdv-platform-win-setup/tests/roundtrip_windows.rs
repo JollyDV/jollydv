@@ -159,6 +159,8 @@ fn install(source: &Path) -> (i32, String) {
             "--openh264",
             "no",
             "--self-signed-ok",
+            "--remote-address",
+            "Any",
         ],
     )
 }
@@ -339,6 +341,8 @@ fn vdd_install(source: &Path, mode: &str) -> (i32, String) {
         "--openh264",
         "no",
         "--self-signed-ok",
+        "--remote-address",
+        "Any",
         "--virtual-display",
         mode,
     ];

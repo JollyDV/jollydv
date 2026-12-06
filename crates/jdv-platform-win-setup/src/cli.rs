@@ -175,6 +175,9 @@ fn dispatch(command: Command, sys: &mut dyn System) -> Result<i32, String> {
             let mut manifest = obs.manifest.clone().unwrap_or_default();
             let outcome = plan::run(&steps, sys, &mut manifest);
             if !matches!(outcome, Outcome::Failed(_)) {
+                // Who the rule admits, as set by this run: a first install's scope, or the one an upgrade kept.
+                let scope = steps.iter().find_map(|s| match s { Step::AddRule { scope, .. } | Step::UpdateRule { scope } => Some(scope), _ => None });
+                if let Some(scope) = scope { sys.print(&plan::scope_line(scope)); }
                 match sys.firewall_state() {
                     Ok(s) => plan::firewall_lines(&s).iter().for_each(|l| sys.print(l)),
                     Err(e) => sys.print(&format!("warning: the firewall's state can't be read: {e}")),

@@ -19,6 +19,8 @@ pub enum ArgsError {
     Scope { item: String, reason: &'static str },
     /// The command line would hold neither a certificate nor [`SELF_SIGNED_OK`].
     NoCertificate,
+    /// No `-RemoteAddress` is given and none is recorded.
+    NoScope,
 }
 
 impl fmt::Display for ArgsError {
@@ -26,6 +28,10 @@ impl fmt::Display for ArgsError {
         match self {
             Self::Token { token, reason } => write!(f, "-JdvdArgs token {token:?}: {reason}"),
             Self::Scope { item, reason } => write!(f, "-RemoteAddress item {item:?}: {reason}"),
+            Self::NoScope => f.write_str(
+                "no -RemoteAddress: give the addresses the firewall rule admits, as a comma-separated list of \
+                 addresses and ranges, or the word Any, which allows every address",
+            ),
             Self::NoCertificate => f.write_str(
                 "the service's command line holds no certificate: give --tls-cert and --tls-key in -JdvdArgs, or \
                  -SelfSignedOk to serve on the built-in self-signed one; new -JdvdArgs replace an earlier -SelfSignedOk",
@@ -153,12 +159,14 @@ pub fn parse_jdvd_args(s: &str) -> Result<Vec<String>, ArgsError> {
 
 /// `-RemoteAddress`: `Any` in any case, or a comma list of IPv4 or IPv6 addresses, CIDR ranges and `a-b` ranges
 /// (the rule's scope), refusing anything else and naming it. Each item is returned in [`canonical`] form, so what is
-/// recorded and set is what the firewall reads back.
+/// recorded and set is what the firewall reads back. The word is the only way to every address: a list that the
+/// firewall would read back as `Any` (both default routes) is refused, naming the word.
 pub fn parse_scope(s: &str) -> Result<Scope, ArgsError> {
     if s.trim().eq_ignore_ascii_case("any") {
         return Ok(Scope::Any);
     }
-    s.split(',')
+    let items = s
+        .split(',')
         .map(|item| {
             let item = item.trim_matches(' ');
             scope_item(item)
@@ -168,8 +176,14 @@ pub fn parse_scope(s: &str) -> Result<Scope, ArgsError> {
                     reason,
                 })
         })
-        .collect::<Result<_, _>>()
-        .map(list_scope)
+        .collect::<Result<_, _>>()?;
+    match list_scope(items) {
+        Scope::Any => Err(ArgsError::Scope {
+            item: s.to_owned(),
+            reason: "allows every address: write Any for that",
+        }),
+        list => Ok(list),
+    }
 }
 
 /// One remote-address item written one way, as `parse_scope` records it and the firewall's reading is compared: each
@@ -215,8 +229,9 @@ pub fn canonical(item: &str) -> String {
     format!("{masked}/{len}")
 }
 
-/// The remote addresses as the firewall reports them or an operator writes them, in the written form: `*` is `Any`,
-/// each item is [`canonical`], and a list holding both default routes (`0.0.0.0/0` and `::/0`) is `Any` too.
+/// The remote addresses as the firewall reports them, in the written form: `*` is `Any`, each item is
+/// [`canonical`], and a list holding both default routes (`0.0.0.0/0` and `::/0`) is `Any` too. It reads the
+/// firewall only: an operator's list goes through [`parse_scope`], which refuses one that holds both routes.
 pub fn scope_from(text: &str) -> Scope {
     if text.trim() == "*" {
         return Scope::Any;

@@ -57,7 +57,7 @@ fn machine() -> Machine {
 
 #[rustfmt::skip]
 fn opts() -> Options {
-    Options { source: SRC.into(), version: "0.2.0".into(), openh264: false, remote_address: None, jdvd_args: None, vdd_trust: None, self_signed_ok: true }
+    Options { source: SRC.into(), version: "0.2.0".into(), openh264: false, remote_address: Some("Any".into()), jdvd_args: None, vdd_trust: None, self_signed_ok: true }
 }
 #[rustfmt::skip]
 fn trust() -> Options { Options { vdd_trust: Some(true), jdvd_args: Some("--max-fps 30".into()), ..opts() } }
@@ -213,6 +213,22 @@ fn an_install_wants_a_certificate_or_self_signed_ok() {
     // The operator's own `--listen` and acceptance are kept as written, and nothing is added.
     let own = line(&given(Some("--self-signed-ok --listen [::]:8443"), true));
     assert!(own.ends_with(r#"--data-dir "C:\ProgramData\JollyDV" --self-signed-ok --listen [::]:8443"#) && !own.contains("0.0.0.0"), "{own}");
+}
+
+/// A first install wants `-RemoteAddress`, before any change: a list, or the word `Any` for every address.
+#[test]
+#[rustfmt::skip]
+fn a_first_install_wants_its_firewall_scope() {
+    let given = |scope: Option<&str>| Options { remote_address: scope.map(Into::into), ..opts() };
+    let r = refused(machine(), &given(None), "-RemoteAddress");
+    assert!(r == Refusal::Args(ArgsError::NoScope) && r.to_string().contains("Any") && r.to_string().contains("every address"), "{r}");
+    let rule = |scope: &str| plan_on(machine(), &given(Some(scope))).1.expect("a plan").into_iter()
+        .find_map(|s| if let Step::AddRule { scope, .. } = s { Some(scope) } else { None }).expect("the rule");
+    assert_eq!((rule("Any"), rule("any")), (Scope::Any, Scope::Any));
+    assert_eq!(rule("2001:db8::/32, 2001:db8::1"), Scope::List(vec!["2001:db8::/32".into(), "2001:db8::1".into()]));
+    // `Any` is a word of its own, and the only way to every address.
+    assert!(matches!(refused(machine(), &given(Some("2001:db8::/32,Any")), "Any"), Refusal::Args(ArgsError::Scope { .. })));
+    assert!(matches!(refused(machine(), &given(Some("0.0.0.0/0,::/0")), "write Any"), Refusal::Args(ArgsError::Scope { .. })));
 }
 
 #[test]

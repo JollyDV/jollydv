@@ -31,8 +31,58 @@ fn machine(terminal: bool, input: &[&str]) -> Machine { // a clean machine with 
 /// Runs `jdv-setup`. An install here accepts the built-in certificate, as `install.ps1 -SelfSignedOk` does: the
 /// refusal without it is `install_plan.rs`'s and `upgrade_plan.rs`'s.
 fn run(f: &mut Fake, args: &[&str]) -> i32 {
-    let ok = (args.first() == Some(&"install")).then_some("--self-signed-ok");
+    let install = args.first() == Some(&"install");
+    let ok = ["--self-signed-ok", "--remote-address", "Any"];
+    let ok = ok.into_iter().filter(|_| install);
     run_cli(args.iter().copied().chain(ok).map(str::to_owned), f)
+}
+
+/// A first install with no `--remote-address` (which `run` adds) is refused before a question, a step or a
+/// change. With one, the run's last lines give the rule's scope, and an upgrade keeps it and gives it again.
+#[test]
+fn a_first_install_wants_a_scope_and_each_run_prints_the_rules() {
+    let bare = ["install", "--source", SRC, "--yes", "--self-signed-ok"].map(str::to_owned);
+    let mut f = Fake::new(machine(true, &["y"]));
+    let before = f.machine.clone();
+    assert_eq!(run_cli(bare.clone(), &mut f), 1, "{:#?}", f.printed);
+    assert!(
+        has(&f, "refused: no -RemoteAddress: ") && f.steps().is_empty() && reads(&f) == 0,
+        "{:#?}",
+        f.printed
+    );
+    assert_eq!(f.machine, before);
+
+    let doc = |third, last| std::net::Ipv6Addr::new(0x2001, 0xdb8, third, 0, 0, 0, 0, last);
+    let scope = &format!("{}/32,{}", doc(0, 0), doc(1, 7));
+    let scoped = [&bare[..], &["--remote-address".to_owned(), scope.clone()]].concat();
+    let line = format!("firewall: TCP 8443 from {scope}");
+    assert_eq!(run_cli(scoped, &mut f), 0, "{:#?}", f.printed);
+    let at = |f: &Fake, text: &str| f.printed.iter().rposition(|l| l == text);
+    assert!(
+        at(&f, &line).is_some() && at(&f, &line) < at(&f, "done"),
+        "{:#?}",
+        f.printed
+    );
+    // Another build, no `--remote-address`: the recorded scope is kept, set again and printed.
+    let manifest = f
+        .machine
+        .file_text(MANIFEST)
+        .expect("a manifest")
+        .replace("build\t", "build\t0-");
+    f.machine.file(MANIFEST, &manifest, admin_only());
+    f.printed.clear();
+    assert_eq!(run_cli(bare, &mut f), 0, "{:#?}", f.printed);
+    assert!(
+        at(&f, &line).is_some() && at(&f, &line) < at(&f, "done"),
+        "{:#?}",
+        f.printed
+    );
+    let any = installed();
+    assert!(
+        has(&any, "firewall: TCP 8443 from Any"),
+        "{:#?}",
+        any.printed
+    );
 }
 
 fn installed() -> Fake {
