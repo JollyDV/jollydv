@@ -34,7 +34,7 @@ Out of scope: the host's own configuration (its accounts, PAM modules, policies 
 ## Hardening
 
 - Install your own certificate (`--tls-cert` and `--tls-key`).
-- Allow the port only from the networks that need it, with a firewall or a VPN; on Windows, also give the installer those addresses with `-RemoteAddress`.
+- Allow the port only from the networks that need it, with a firewall or a VPN; on Windows, the installer requires those addresses, with `-RemoteAddress`.
 - Don't expose `jdvd` directly to the internet.
 - On Windows, set the machine's own inactivity lock as well.
 

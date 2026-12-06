@@ -353,8 +353,9 @@ Whatever the quota, every upload leaves at least 1 GiB free on the storage drive
 with "refused: the host keeps its last 1 GiB of disk free, and this file would use it". A disk that is really full
 reads "refused: no space".
 
-On Windows the same flags go in the installer's `-JdvdArgs`, for example
-`.\install.ps1 -Yes -JdvdArgs "--file-quota-transfers 200 --file-quota-gib 4"`.
+On Windows the same flags go in the installer's `-JdvdArgs`, for example, on an installed host,
+`.\install.ps1 -Yes -SelfSignedOk -JdvdArgs "--file-quota-transfers 200 --file-quota-gib 4"`. New `-JdvdArgs` replace
+the recorded flags, so give your certificate flags with them, or `-SelfSignedOk` as here.
 
 ### Branding
 
@@ -509,16 +510,23 @@ The Linux sections above still apply to the sign-in page, the certificate flags 
 
 ### First: restrict who can reach port 8443
 
-The installer opens TCP port 8443 for every address unless you narrow it, and nothing else on the machine filters it.
+The installer opens TCP port 8443 to the addresses you give it, and nothing else on the machine filters the port.
 Decide who may connect before you install:
 
 - In your cloud provider's network rules (a security group or a network filter), allow TCP 8443 only from your
   users' addresses or from a VPN.
-- On the machine, give the installer the same list with `-RemoteAddress`. It takes addresses, ranges or the keyword
-  `Any`, separated by commas:
+- On the machine, give the installer the same list with `-RemoteAddress`. It takes IPv4 or IPv6 addresses, CIDR
+  ranges and `a-b` ranges, separated by commas, and a first install stops, before any change, without it:
 
 ```powershell
 .\install.ps1 -RemoteAddress <address-or-range>,<address-or-range>
+```
+
+`-RemoteAddress Any` opens the port to every address. The word `Any` is the only way to ask for that, and the
+installer never chooses it for you. Use it only where the provider's rules already limit who reaches the machine:
+
+```powershell
+.\install.ps1 -RemoteAddress Any
 ```
 
 Keep both: the provider's rules stop traffic before it reaches the machine, and the machine's rule still holds if the
@@ -605,8 +613,10 @@ The installer also stops, naming the cause, when PowerShell is not in full langu
 ### Install
 
 ```powershell
-.\install.ps1 -SelfSignedOk
+.\install.ps1 -RemoteAddress <address-or-range>,<address-or-range> -SelfSignedOk
 ```
+
+`-RemoteAddress` says who the firewall rule admits, as in the first section; a first install stops without it.
 
 On Windows the service listens on every IPv4 address of the machine, port 8443: the installer gives `jdvd`
 `--listen 0.0.0.0:8443` unless `-JdvdArgs` holds a `--listen` of its own, and the firewall rule is what limits who
@@ -623,13 +633,14 @@ line, and asks `Proceed? [y/N]`. Nothing has changed before you answer. The chan
 - one inbound firewall rule for TCP 8443;
 - an entry in Apps & Features.
 
-The installer then starts the service and waits up to 90 seconds for it to run. It stops, and changes nothing, when
-it finds a service, directory, firewall rule or Apps & Features entry of those names that it did not create.
+The installer then starts the service and waits up to 90 seconds for it to run. Among its last lines it prints who
+the rule admits, as `firewall: TCP 8443 from` and your list, or `Any`. It stops, and changes nothing, when it finds
+a service, directory, firewall rule or Apps & Features entry of those names that it did not create.
 
 For an unattended install, pass `-Yes` and answer the OpenH264 question on the command line:
 
 ```powershell
-.\install.ps1 -Yes -OpenH264 No -SelfSignedOk
+.\install.ps1 -RemoteAddress <address-or-range>,<address-or-range> -Yes -OpenH264 No -SelfSignedOk
 ```
 
 Without a console and without `-Yes`, the installer stops with exit code 1. Exit codes: 0 done; 3010 done, restart
@@ -750,7 +761,7 @@ The parameters of `install.ps1`:
 | `-Yes` | Answers the `Proceed?` prompt, for an unattended install. |
 | `-OpenH264 Yes\|No` | Answers the OpenH264 question. |
 | `-VirtualDisplay Trust\|Off` | Installs the virtual display driver and trusts its signer, or leaves it off. |
-| `-RemoteAddress LIST` | Who the firewall rule admits: `Any`, or a comma-separated list of IPv4 or IPv6 addresses, CIDR ranges and `a-b` ranges. |
+| `-RemoteAddress LIST\|Any` | Who the firewall rule admits: a comma-separated list of IPv4 or IPv6 addresses, CIDR ranges and `a-b` ranges, or the word `Any` for every address. A first install needs it; an upgrade keeps the recorded one. |
 | `-SelfSignedOk` | Accepts `jdvd`'s self-signed certificate on every address the service listens on: it adds `--self-signed-ok` to the service's flags. Without it the installer wants `--tls-cert` in `-JdvdArgs`. |
 | `-JdvdArgs "FLAGS"` | Extra `jdvd` flags, split on spaces. It refuses a quote, a control character, and `--web-dir`, `--agent-path`, `--openh264-path`, `jdvd.exe --display-mode`, `jdvd.exe --foreground` and `jdvd.exe --data-dir`, which the installer sets itself or which choose the mode. `jdvd.exe --lock-on-leave` and the other flags are allowed. |
 
@@ -760,13 +771,13 @@ The parameters of `install.ps1`:
 ### The firewall rule
 
 The installer adds one inbound allow rule, `jollydv-tcp-8443-in`, in the group `JollyDV`: TCP, local port 8443, for
-`jdvd.exe` and the `jdvd` service, on every network profile, from the addresses you gave with `-RemoteAddress` (or any
-address). The rule is not limited to one address family, but the installer has `jdvd` listen on IPv4 only
-(`--listen 0.0.0.0:8443`), so the host is reachable over IPv4 only unless `-JdvdArgs` holds another `--listen`. A
-listening service gets no firewall prompt on Windows, so without this rule the host would be unreachable. There is no
-UDP rule. After the install, the installer prints each profile's state and a warning if local rules may not take
-effect (for example, when a Group Policy controls the firewall). The rule is only one layer: keep the cloud
-provider's rules from the first section in place.
+`jdvd.exe` and the `jdvd` service, on every network profile, from the addresses you gave with `-RemoteAddress` (every
+address, if you gave `Any`). The rule is not limited to one address family, but the installer has `jdvd` listen on
+IPv4 only (`--listen 0.0.0.0:8443`), so the host is reachable over IPv4 only unless `-JdvdArgs` holds another
+`--listen`. A listening service gets no firewall prompt on Windows, so without this rule the host would be
+unreachable. There is no UDP rule. After the install, the installer prints the rule's scope, then each profile's state
+and a warning if local rules may not take effect (for example, when a Group Policy controls the firewall). The rule is
+only one layer: keep the cloud provider's rules from the first section in place.
 
 ### The certificate
 
@@ -774,8 +785,9 @@ Browsers need a certificate for the page to load without a warning.
 
 **An operator's PEM pair, for a DNS name, is the recommended setup.** Put the certificate and its private key in the
 data directory, `C:\ProgramData\JollyDV`, whose access list already admits only SYSTEM and Administrators, under names of
-your own. Then pass them to `jdvd` through `-JdvdArgs`, which the installer splits on spaces, so paths cannot contain
-spaces or quotes:
+your own. Then, on the installed host, run the installer again and pass them to `jdvd` through `-JdvdArgs`, which the
+installer splits on spaces, so paths cannot contain spaces or quotes. This run keeps the firewall rule's recorded
+scope, so it needs no `-RemoteAddress`:
 
 ```powershell
 .\install.ps1 -Yes -JdvdArgs "--tls-cert C:\ProgramData\JollyDV\operator-cert.pem --tls-key C:\ProgramData\JollyDV\operator-key.pem"
@@ -834,7 +846,12 @@ The `jdv` names change with the package rename to `jollydv`, which will say so i
 Extract the newer zip into a new protected directory, as in "Download and check", and run its `install.ps1` the same
 way. A different build upgrades in place: the installer stops the service, replaces the files, sets the service, rule
 and Apps & Features entry again, and starts it. It never deletes and re-creates the service. Options you do not give
-keep their recorded values; `-RemoteAddress Any` resets the address scope. **An upgrade ends every session.**
+keep their recorded values. **An upgrade ends every session.**
+
+The upgrade keeps the firewall rule's scope and prints it, as `firewall: TCP 8443 from` and the addresses. An
+installation made without `-RemoteAddress` by v0.2.0-beta.3 or earlier recorded `Any`, and the upgrade keeps that
+too: if the line reads `from Any`, run the installer again with `-RemoteAddress` and your list. `-RemoteAddress`
+with a new list, or with `Any`, replaces the recorded scope.
 
 An upgrade of an installation made by v0.2.0-beta.3 or earlier stops, before any change, until you pass
 `-SelfSignedOk` or give a certificate in `-JdvdArgs`. The installer records the choice with the service's flags, so
