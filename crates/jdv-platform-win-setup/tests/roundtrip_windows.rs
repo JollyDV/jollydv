@@ -7,11 +7,15 @@
 #![cfg(windows)]
 
 use std::fs;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use jdv_platform_win_setup::names::{RULE_GROUP, RULE_NAME, SERVICE_NAME, UNINSTALL_KEY_NAME};
+use jdv_platform_win_setup::args;
+use jdv_platform_win_setup::names::{
+    INSTALL_DIR_NAME, RULE_GROUP, RULE_NAME, SERVICE_NAME, UNINSTALL_KEY_NAME,
+};
 use jdv_platform_win_setup::plan::{KEPT_MARKER_NAME, MANIFEST_NAME};
 
 const UNINSTALL: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -84,7 +88,8 @@ fn rights(path: &Path, principal: &str) -> Option<String> {
 #[rustfmt::skip]
 fn witnesses() {
     let qc = words("sc.exe", &["qc", SERVICE_NAME]);
-    for want in ["TYPE : 10 WIN32_OWN_PROCESS", "START_TYPE : 2 AUTO_START", "SERVICE_START_NAME : LocalSystem", r"\jdv\jdvd.exe"] {
+    let exe = format!(r"\{INSTALL_DIR_NAME}\jdvd.exe");
+    for want in ["TYPE : 10 WIN32_OWN_PROCESS", "START_TYPE : 2 AUTO_START", "SERVICE_START_NAME : LocalSystem", &exe] {
         assert!(qc.contains(want), "{want}: {qc}");
     }
     // The service SID that the firewall rule's service condition matches.
@@ -148,32 +153,65 @@ fn protected_copy(source: &Path) -> Scratch {
     copy
 }
 
+/// The scope the installs give the firewall rule: an IPv4 and an IPv6 documentation range, written as numbers.
+fn scope() -> String {
+    let (v4, v6) = (
+        Ipv4Addr::new(198, 51, 100, 0),
+        Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0),
+    );
+    format!("{v4}/24,{v6}/32")
+}
+
+/// The rule's remote addresses as `netsh` shows them (its labels are English, as on the hosted runner), or `None`
+/// when it finds no such rule.
+#[rustfmt::skip]
+fn rule_scope() -> Option<String> {
+    let (ok, out) = tool("netsh.exe", &["advfirewall", "firewall", "show", "rule", &format!("name={RULE_NAME}")]);
+    if !ok && out.contains("No rules match") { return None; }
+    assert!(ok, "netsh show rule: {out}");
+    let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, rest) = words.split_once("RemoteIP: ").unwrap_or_else(|| panic!("netsh shows no RemoteIP: {out}"));
+    Some(rest.split(' ').next().unwrap_or_default().to_owned())
+}
+
+/// After a run that printed `out`: the rule admits [`scope`], in whatever form and order the firewall reports it,
+/// and the run's output says so.
+#[rustfmt::skip]
+fn scoped(what: &str, out: &str) {
+    let got = rule_scope().unwrap_or_else(|| panic!("{what}: no rule"));
+    let want = args::parse_scope(&scope()).expect("the scope");
+    assert!(args::scope_from(&got).same(&want), "{what}: the rule's remote addresses are {got}, not {}", scope());
+    assert!(out.contains(&format!("firewall: TCP 8443 from {}", scope())), "{what}: {out}");
+}
+
+/// `jdv-setup install` from `source`, unattended and without OpenH264, with `more` flags.
+#[rustfmt::skip]
+fn install_with(source: &Path, more: &[&str]) -> (i32, String) {
+    setup(None, &[&["install", "--source", utf8(source), "--yes", "--openh264", "no"], more].concat())
+}
+
+/// A first install's flags: the built-in certificate accepted, the rule's scope [`scope`].
 fn install(source: &Path) -> (i32, String) {
-    setup(
-        None,
-        &[
-            "install",
-            "--source",
-            utf8(source),
-            "--yes",
-            "--openh264",
-            "no",
-            "--self-signed-ok",
-            "--remote-address",
-            "Any",
-        ],
-    )
+    install_with(source, &["--self-signed-ok", "--remote-address", &scope()])
 }
 
 /// A first install refused: exit 1, and the machine as it was.
 fn refused(source: &Path, what: &str) {
-    let before = snapshot();
-    let (code, out) = install(source);
-    assert_eq!(code, 1, "{what}: {out}");
-    assert!(
-        out.contains("refused:"),
-        "{what} failed for another reason: {out}"
+    refused_with(
+        source,
+        &["--self-signed-ok", "--remote-address", &scope()],
+        what,
+        "refused:",
     );
+}
+
+/// A first install with `more` flags refused, its output holding `why`: exit 1, and the machine as it was.
+#[rustfmt::skip]
+fn refused_with(source: &Path, more: &[&str], what: &str, why: &str) {
+    let before = snapshot();
+    let (code, out) = install_with(source, more);
+    assert_eq!(code, 1, "{what}: {out}");
+    assert!(out.contains(why), "{what} failed for another reason: {out}");
     assert_eq!(snapshot(), before, "{what} changed the machine");
 }
 
@@ -204,20 +242,25 @@ fn uninstall(extra: &[&str]) -> (i32, String) {
 #[rustfmt::skip]
 fn round_trip(source: &Path, run: usize) {
     let before = snapshot();
+    // No `--remote-address`: refused before any change, so there is no service and no rule.
+    refused_with(source, &["--self-signed-ok"], "an install with no scope", "refused: no -RemoteAddress");
+    assert!(!tool("sc.exe", &["query", SERVICE_NAME]).0 && rule_scope().is_none(), "run {run}: a service or a rule");
     let (code, out) = install(source);
     assert_eq!(code, 0, "run {run}, first install: {out}");
+    scoped("the first install", &out);
     let (_, out) = setup(None, &["check"]);
     let mut lines = out.lines().filter(|l| !l.trim().is_empty()).peekable();
     assert!(lines.peek().is_some() && lines.all(|l| l.contains(" PASS")), "run {run}, check: {out}");
     witnesses();
 
-    // The upgrade keeps the service's registry key.
+    // The upgrade keeps the service's registry key and, given no `--remote-address`, the rule's scope.
     let key = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{SERVICE_NAME}");
     assert!(tool("reg.exe", &["add", &key, "/v", MARKER, "/t", "REG_DWORD", "/d", "1", "/f"]).0, "the marker");
     change_build();
-    let (code, out) = install(source);
+    let (code, out) = install_with(source, &[]);
     assert_eq!(code, 0, "run {run}, upgrade: {out}");
     assert!(tool("reg.exe", &["query", &key, "/v", MARKER]).0, "run {run}: the service was recreated");
+    scoped("the upgrade", &out);
 
     // #2049: an uninstall without `--purge` keeps the data directory and its marker; an install adopts it.
     let data = known("ProgramData");
@@ -239,6 +282,7 @@ fn round_trip(source: &Path, run: usize) {
     assert_eq!(code, 0, "run {run}, uninstall: {out}");
     assert_eq!(fs::read_to_string(target.0.join("witness.txt")).ok().as_deref(), Some("kept"), "run {run}: the target");
     assert_eq!(snapshot(), before, "run {run}: the machine after the uninstall");
+    assert_eq!(rule_scope(), None, "run {run}: the uninstall left the rule");
 }
 
 #[test]
