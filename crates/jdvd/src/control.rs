@@ -65,6 +65,8 @@ pub fn handle(req: Request, reg: &dyn Sessions, started: Instant, cert: &str) ->
         Request::SessionList => Response::Sessions(reg.list()),
         Request::SessionClose { id } if reg.close(&id) => Response::Closed,
         Request::SessionClose { .. } => error("unknown session"),
+        // As a jdvd that doesn't know the request: it has no budget to clear yet.
+        Request::Unlock { .. } => error("malformed request"),
     }
 }
 

@@ -83,6 +83,7 @@ fn render(resp: Response) -> Result<String, String> {
             Ok(out)
         }
         Response::Closed => Ok("closed".to_owned()),
+        Response::Unlocked => Ok("unlocked".to_owned()),
         Response::Error { message } => Err(message),
     }
 }
