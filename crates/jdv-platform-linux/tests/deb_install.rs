@@ -334,6 +334,8 @@ fn the_trusted_source_check_counts_forty_sign_ins_each_way_and_restores_the_defa
     let (stdout, log) = run(&[]);
     assert_eq!(stdout, format!("0:\n{restored}"), "{log}");
     assert_eq!(log.matches("curl ").count(), 80, "{log}");
+    // In jdv-users, or jdvd's default allow-list would refuse every sign-in.
+    assert!(log.contains("usermod -aG jdv-users jdvcheck"), "{log}");
     assert_eq!(
         log.matches("systemctl restart jdvd.service").count(),
         2,
@@ -347,6 +349,89 @@ fn the_trusted_source_check_counts_forty_sign_ins_each_way_and_restores_the_defa
     let (stdout, _) = run(&[("OPEN", "1")]);
     let why = "with the shipped defaults, 40 sign-ins were answered: 40 200";
     assert_eq!(stdout, format!("1:{why}\n{restored}"));
+}
+
+/// What the sign-in checks meet, as `name:body` fakes: accounts and `usermod -aG jdv-users`, which adds a name to
+/// `./members`, and a jdvd whose `/login` signs a member in, refuses anyone else with 401 `auth_failed`, or every
+/// name with `$OPEN` set, and answers 429 with `Retry-After: $WAIT` (default 3600) once a name has `$LIMIT`
+/// (default 10) failures.
+const LOGIN_FAKES: &str = r#"id:
+useradd:
+chpasswd:cat >/dev/null
+usermod:for a; do last=$a; done; case "$*" in "-aG jdv-users "*) echo "$last" >>members ;; esac
+curl:b=$(cat); u=${b#*'"user":"'}; u=${u%%'"'*}; for a; do case $o in -o) out=$a ;; -D) hdr=$a ;; esac; o=$a; done; : >"$hdr"; n=$(cat fails 2>/dev/null | grep -cx "$u"); if [ -n "$OPEN" ] || grep -qsx "$u" members; then echo '{"token":"t"}' >"$out"; printf 200; elif [ "$n" -ge "${LIMIT:-10}" ]; then echo '{"error":"rate_limited"}' >"$out"; printf 'HTTP/1.1 429\r\nretry-after: %s\r\n' "${WAIT:-3600}" >"$hdr"; printf 429; else echo "$u" >>fails; echo '{"error":"auth_failed"}' >"$out"; printf 401; fi"#;
+
+/// Runs `check` sourced against [`LOGIN_FAKES`] with `envs`; returns its `status:why` line and the calls.
+fn login_check(check: &str, envs: &[(&str, &str)]) -> (String, String) {
+    let t = TempDir::new();
+    for (name, body) in LOGIN_FAKES.lines().map(|l| l.split_once(':').unwrap()) {
+        fake_tool(&t, name, body);
+    }
+    let stdout = sourced(
+        &t,
+        &format!("log=$PWD/log; {check}; echo \"$?:$why\""),
+        envs,
+    );
+    let log = fs::read_to_string(t.path().join("calls.log")).unwrap_or_default();
+    (stdout, log)
+}
+
+/// The login check's user joins `jdv-users` before it signs in, so the default group lets it in.
+#[test]
+fn the_login_user_joins_the_group_first() {
+    let (stdout, log) = login_check("check_login", &[]);
+    assert_eq!(stdout, "0:\n", "{log}");
+    let at = |call| {
+        log.find(call)
+            .unwrap_or_else(|| panic!("no {call:?} in:\n{log}"))
+    };
+    assert!(at("usermod -aG jdv-users jdvcheck") < at("curl "), "{log}");
+}
+
+/// A second user outside the group gets 401 `auth_failed` with its right password and signs in once added; it
+/// is locked again whatever happened.
+#[test]
+fn the_allow_group_check_refuses_an_outsider_until_it_joins() {
+    let (stdout, log) = login_check("check_allow_group", &[]);
+    assert_eq!(stdout, "0:\n", "{log}");
+    let order =
+        "curl |usermod -aG jdv-users jdvcheck2|curl |usermod --lock --expiredate 1 jdvcheck2";
+    let mut from = 0;
+    for call in order.split('|') {
+        from += log[from..]
+            .find(call)
+            .unwrap_or_else(|| panic!("no {call:?} after {from} in:\n{log}"))
+            + 1;
+    }
+    let (stdout, log) = login_check("check_allow_group", &[("OPEN", "1")]);
+    let why = "outside jdv-users, jdvcheck2 got 200, not 401 auth_failed";
+    assert_eq!(stdout, format!("1:{why}\n"));
+    assert!(
+        log.contains("usermod --lock --expiredate 1 jdvcheck2"),
+        "{log}"
+    );
+}
+
+/// Ten wrong passwords for a name with no account are 401; the next is 429 with a `Retry-After` from 1 to
+/// 3600; the test user still signs in.
+#[test]
+fn the_budget_check_spends_an_unknown_names_budget() {
+    let (stdout, log) = login_check("check_budget", &[]);
+    assert_eq!(stdout, "0:\n", "{log}");
+    assert_eq!(log.matches("curl ").count(), 12, "{log}");
+    assert!(
+        log.contains("usermod --lock --expiredate 1 jdvcheck"),
+        "{log}"
+    );
+    let fail = |envs: &[(&str, &str)]| login_check("check_budget", envs).0;
+    let why = "attempt 11 for jdv-no-such-user got 401, not 429";
+    assert_eq!(fail(&[("LIMIT", "11")]), format!("1:{why}\n"));
+    let why = "attempt 5 for jdv-no-such-user got 429, not 401";
+    assert_eq!(fail(&[("LIMIT", "4")]), format!("1:{why}\n"));
+    for wait in ["0", "3601"] {
+        let why = format!("the 429's Retry-After is {wait}, not 1 to 3600");
+        assert_eq!(fail(&[("WAIT", wait)]), format!("1:{why}\n"));
+    }
 }
 
 #[test]
