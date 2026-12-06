@@ -52,6 +52,11 @@ pub fn in_any_group(user: &str, groups: &[String]) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Whether a group named `name` exists.
+pub fn group_exists(name: &str) -> io::Result<bool> {
+    group_gid(name).map(|gid| gid.is_some())
+}
+
 /// The gid of the group `name`, through `getgrnam_r`; `None` when there is no such group.
 fn group_gid(name: &str) -> io::Result<Option<u32>> {
     let Ok(cname) = CString::new(name) else {
@@ -246,6 +251,13 @@ mod tests {
         if !id(&["-Gn", &user]).iter().any(|g| g == "root") {
             assert!(!in_any_group(&user, &names(&["root"])).unwrap());
         }
+    }
+
+    #[test]
+    fn a_group_exists_or_not() {
+        let user = id(&["-un"]).remove(0);
+        assert!(group_exists(&id(&["-gn", &user]).remove(0)).unwrap());
+        assert!(!group_exists("jdv-no-such-group-xyz").unwrap());
     }
 
     #[test]

@@ -37,6 +37,8 @@
 #   --web-dir DIR           the web bundle (the unit passes /usr/share/jdv/web)
 #   --source-url URL        where this build's source code is (default: this build's repository)
 #   --allow-root            let root sign in, with a warning each time (default: refused)
+#   --allow-group NAME      a group whose members may sign in; may be given more than once (default: jdv-users)
+#   --allow-all-accounts    let every account at or above the first ordinary uid sign in, whatever its groups
 #   --file-transfer on|off  file upload and download; off refuses each offer and makes no jdv-files folder (default: on)
 #   --clipboard on|off      clipboard text both ways; off relays none (default: on)
 #   --file-quota-transfers N  file transfers per session per rolling hour, 1 to 10000 (default: 1000)

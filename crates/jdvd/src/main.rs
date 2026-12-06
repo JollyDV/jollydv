@@ -113,6 +113,10 @@ const HELP: &str = "usage: jdvd [flags]
   --web-dir DIR           the web bundle (default: web/dist)
   --source-url URL        where this build's source code is (default: this build's repository)
   --allow-root            let root sign in, with a warning each time (default: refused)
+  --allow-group NAME      a group whose members may sign in; may be given more than once (default: jdv-users;
+                          Linux only)
+  --allow-all-accounts    let every account at or above the first ordinary uid sign in, whatever its groups (Linux
+                          only)
   --file-transfer on|off  file upload and download; off refuses each offer and makes no jdv-files folder (default: on)
   --file-quota-transfers N
                           file transfers per session per rolling hour, 1 to 10000 (default: 1000)
@@ -172,11 +176,11 @@ const WINDOWS_OPENH264_DEFAULT: &str = "(default: openh264.dll next to jdvd)";
 
 /// The flags that take a value.
 #[rustfmt::skip]
-const VALUE_FLAGS: [&str; 19] = [
+const VALUE_FLAGS: [&str; 20] = [
     "--agent-path", "--xkb-layout", "--max-bitrate-bps", "--max-fps", "--idle-timeout",
     "--tls-cert", "--tls-key", "--openh264-path", "--web-dir", "--source-url",
     "--session-worker-path", "--file-transfer", "--file-quota-transfers", "--file-quota-gib",
-    "--webtransport", "--audio", "--clipboard", "--listen", "--trusted-source",
+    "--webtransport", "--audio", "--clipboard", "--listen", "--trusted-source", "--allow-group",
 ];
 
 /// The largest value of a quota flag, or `None` for any other flag.
@@ -592,6 +596,8 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
     let mut worker = beside(&exe, "jdv-session-worker", EXE_SUFFIX);
     let (mut quota_transfers, mut quota_gib) = (None, None);
     let mut trusted = Vec::new();
+    #[cfg(unix)]
+    let (mut groups, mut all_accounts) = (Vec::new(), false);
     let mut self_signed_ok = false;
     #[cfg(all(feature = "spike", unix))]
     let mut spike = false;
@@ -622,6 +628,13 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
                 self_signed_ok = true;
                 continue;
             }
+            #[cfg(unix)]
+            "--allow-all-accounts" => {
+                all_accounts = true;
+                continue;
+            }
+            #[cfg(not(unix))]
+            "--allow-all-accounts" => return Err(format!("{f}: Linux only")),
             #[cfg(windows)]
             "--foreground" => {
                 foreground = true;
@@ -680,6 +693,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
                 cfg.listen.push(addr);
             }
             "--trusted-source" => trusted.push(v.clone()),
+            #[cfg(unix)]
+            "--allow-group" => groups.push(v.clone()),
+            #[cfg(not(unix))]
+            "--allow-group" => return Err(format!("{f}: Linux only")),
             "--tls-cert" => cert = Some(PathBuf::from(&v)),
             "--tls-key" => key = Some(PathBuf::from(&v)),
             "--openh264-path" => cfg.openh264_path = PathBuf::from(&v),
@@ -733,6 +750,15 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
         }
     }
     cfg.trusted = Trusted::parse(&trusted).map_err(|e| format!("--trusted-source: {e}"))?;
+    #[cfg(unix)]
+    match (all_accounts, groups.is_empty()) {
+        (true, false) => {
+            return Err("--allow-group and --allow-all-accounts: give one or the other".into());
+        }
+        (true, true) => cfg.allow_groups = None,
+        (false, false) => cfg.allow_groups = Some(groups),
+        (false, true) => {}
+    }
     cfg.tls_cert = match (cert, key) {
         (Some(c), Some(k)) => Some((c, k)),
         (None, None) => None,
@@ -1541,6 +1567,45 @@ mod tests {
         assert!(!t.contains(IpAddr::V4(Ipv4Addr::new(192, 0, 3, 1))));
         assert!(p(&[]).unwrap().unwrap().cfg.trusted.is_empty());
         assert!(help().contains("  --trusted-source CIDR "), "{}", help());
+    }
+
+    /// With neither flag the allowed group is jdv-users; each `--allow-group` names one more; `--allow-all-accounts`
+    /// lifts the rule and is refused together with `--allow-group`; `--help` lists both.
+    #[cfg(unix)]
+    #[test]
+    fn allow_group_flags() {
+        let groups = |a: &[&str]| p(a).unwrap().unwrap().cfg.allow_groups;
+        let names = |n: &[&str]| Some(n.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(groups(&[]), names(&["jdv-users"]));
+        assert_eq!(groups(&["--allow-group", "staff"]), names(&["staff"]));
+        let two = ["--allow-group", "staff", "--allow-group", "pupils"];
+        assert_eq!(groups(&two), names(&["staff", "pupils"]));
+        assert_eq!(groups(&["--allow-all-accounts"]), None);
+        let both = ["--allow-group", "staff", "--allow-all-accounts"];
+        for a in [
+            &both[..],
+            &["--allow-all-accounts", "--allow-group", "staff"],
+        ] {
+            let e = p(a).err().unwrap_or_else(|| panic!("{a:?} accepted"));
+            assert!(
+                e.contains("--allow-group") && e.contains("--allow-all-accounts"),
+                "{e}"
+            );
+        }
+        let e = p(&["--allow-group"]).err().expect("accepted");
+        assert_eq!(e, "--allow-group needs a value");
+        assert!(help().contains("\n  --allow-group NAME "), "{}", help());
+        assert!(help().contains("\n  --allow-all-accounts "), "{}", help());
+    }
+
+    /// A Windows build refuses each flag as Linux only.
+    #[cfg(not(unix))]
+    #[test]
+    fn allow_group_flags_are_refused_off_linux() {
+        for a in [&["--allow-group", "staff"][..], &["--allow-all-accounts"]] {
+            let e = p(a).err().unwrap_or_else(|| panic!("{a:?} accepted"));
+            assert!(e.contains(a[0]) && e.contains("Linux only"), "{e}");
+        }
     }
 
     /// A `--trusted-source` value that isn't a range or an address is an error naming the flag and the value.

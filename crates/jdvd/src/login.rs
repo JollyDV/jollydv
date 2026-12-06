@@ -118,11 +118,17 @@ impl Drop for Held {
 #[cfg(unix)]
 pub type Allowed = Arc<dyn Fn(&str, u32) -> io::Result<bool> + Send + Sync>;
 
-/// The allow-list with no group rule: every account at or above the system's first ordinary uid, read once here.
+/// The allow-list for `groups` (`--allow-group`), or for every account with `None` (`--allow-all-accounts`):
+/// an account at or above the system's first ordinary uid, read once here, and a member of one of the groups.
 #[cfg(unix)]
-pub fn ordinary_accounts() -> Allowed {
-    let min = jdv_platform_linux::accounts::system_uid_min();
-    Arc::new(move |_, uid| Ok(uid >= min))
+pub fn allow_list(groups: Option<Vec<String>>) -> Allowed {
+    use jdv_platform_linux::accounts::{in_any_group, system_uid_min};
+    let min = system_uid_min();
+    Arc::new(move |name, uid| match &groups {
+        _ if uid < min => Ok(false),
+        None => Ok(true),
+        Some(groups) => in_any_group(name, groups),
+    })
 }
 
 /// The limiter is shared with the connection limits of the listener.
@@ -690,14 +696,25 @@ mod tests {
         assert_eq!(pam.take(), ["alice"]);
     }
 
-    /// The allow-list without a group rule lets an account in at the system's first ordinary uid, and not below.
+    /// The allow-list jdvd builds: with no group rule every account at or above the first ordinary uid; with
+    /// one, only a member; below that uid, nobody. An unknown account is a lookup error.
     #[cfg(unix)]
     #[test]
-    fn ordinary_accounts_start_at_the_first_ordinary_uid() {
+    fn the_allow_list_checks_the_groups_and_the_first_ordinary_uid() {
+        let id = |a: &[&str]| {
+            let out = std::process::Command::new("id").args(a).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let me = id(&["-un"]);
+        let primary = id(&["-gn", &me]);
         let min = jdv_platform_linux::accounts::system_uid_min();
-        let allowed = ordinary_accounts();
-        assert!(allowed("anyone", min).unwrap());
-        assert!(!allowed("anyone", min - 1).unwrap());
+        let all = allow_list(None);
+        assert!(all(&me, min).unwrap() && !all(&me, min - 1).unwrap());
+        let mine = allow_list(Some(vec![primary]));
+        assert!(mine(&me, min).unwrap() && !mine(&me, min - 1).unwrap());
+        let other = allow_list(Some(vec!["jdv-no-such-group-xyz".to_owned()]));
+        assert!(!other(&me, min).unwrap());
+        assert!(other("jdv-no-such-user-xyz", min).is_err());
     }
 
     /// PAM held past the first step moves a real account's failure and a name
