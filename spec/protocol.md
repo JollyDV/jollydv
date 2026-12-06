@@ -237,7 +237,8 @@ within these stream counts, the counts change by an amendment to this table, not
        arrival for a delay taken from the count when it is queued: 4 s at 10, 8 s at 11, 16 s at 12, and 30 s, the
        cap, from 13 on. It is released at the later of its arrival plus that delay and the previous release plus
        2 s. A success sets the count to 0. It is never a lockout: no attempt is refused for its count, and a real
-       user's attempt behind 63 waiting sources waits at most 30 s + 63 × 2 s.
+       user's attempt behind 63 waiting sources waits at most 30 s + 63 × 2 s. That bound holds for untrusted
+       sources only: a trusted source may have more than one attempt waiting (see Trusted sources below).
      - **Per source**, 30 attempts a minute: over that, 429 with `Retry-After`.
      - **Globally**, 300 failures a minute: over that, every attempt is delayed 2 s, never refused.
      - **Bounds.** Each per-source map holds at most 1024 IPv4 addresses and 256 IPv4 /24s, and 1024 IPv6 /64s and
@@ -270,7 +271,9 @@ within these stream counts, the counts change by an amendment to this table, not
        IPv6 sources count per /48. Only untrusted connections are ever closed this way: a source's trusted and
        untrusted connections are counted apart, an untrusted arrival applies the rule among untrusted holders and
        is refused when none qualifies, and a trusted arrival under its own cap closes the oldest connection of the
-       largest untrusted holder whatever the counts. Nothing queues without a bound.
+       largest untrusted holder whatever the counts. Nothing queues without a bound. When a source holds half its
+       cap or more (4 of its 8 untrusted connections, or 32 of its 64 trusted ones), each plain HTTP response to it
+       carries `Connection: close` and its connection closes after that response; a WebSocket upgrade's 101 doesn't.
      - **Trusted sources** (ADR-001 A6): the operator may name IPv4 and IPv6 ranges (`--trusted-source`). An address
        in one is trusted; an IPv4-mapped IPv6 address matches an IPv4 range. An attempt from a trusted address is
        exempt from the per-source attempts window, from the rule of one delayed attempt per source, and from the

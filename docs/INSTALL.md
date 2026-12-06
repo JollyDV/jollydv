@@ -72,6 +72,30 @@ Then restart `jdvd` with `sudo systemctl restart jdvd`. With step 1 alone `jdvd`
 says why: it serves an address other than loopback only on your certificate or with `--self-signed-ok`. With neither
 step it goes on serving loopback only.
 
+### A class behind one address
+
+`jdvd` limits what each address may do before its users sign in: 8 connections at once and 30 sign-in attempts a
+minute. When your users all reach `jdvd` from one address, as a class or an office behind one router does, they share
+those limits, and a busy minute refuses some of them. Name the networks your users come from with `--trusted-source`,
+once for each network, as an address or as an address with its prefix length (`ADDR/24`):
+
+```sh
+JDVD_OPTS="--listen 0.0.0.0:8443 --self-signed-ok --trusted-source ADDR/24"
+```
+
+For an address in those networks:
+
+- it may hold 64 connections before sign-in, in place of 8, and connections from other addresses never close them;
+- its sign-ins have no cap a minute, and are never slowed when many sign-ins fail elsewhere;
+- its new connections and WebSocket upgrades are not rate-limited.
+
+The limits on each user still apply: after 5 failed sign-ins for one name within a minute, that name's attempts wait
+2 s each, and from its 10th failure in a row up to 30 s. Trust only networks you control, since anyone in them has
+these limits lifted.
+
+**A reverse proxy on the same machine** makes every user reach `jdvd` from one loopback address. Trusting loopback
+then lifts the limits for everyone the proxy serves, so the proxy must limit sign-in attempts itself.
+
 ## The OpenH264 question
 
 During the install, `debconf` asks:
@@ -262,6 +286,7 @@ A change takes effect when `jdvd` restarts, and **a restart ends every session**
 | `--tls-cert PATH` | PEM certificate. Needs `--tls-key` as well. | A self-signed pair |
 | `--tls-key PATH` | PEM private key. Needs `--tls-cert` as well. Only root may own it, with no permission for group or others. | A self-signed pair |
 | `--self-signed-ok` | Serves addresses other than loopback on the self-signed pair. See [Let other machines in](#let-other-machines-in). | Refused |
+| `--trusted-source CIDR` | A network your users come from, as an address or an address with its prefix length, exempt from the limits each address has. It may be given more than once. See [A class behind one address](#a-class-behind-one-address). | None |
 | `--openh264-path PATH` | Where `jdvd` looks for the H.264 library. Leave it alone: the agent uses the fixed path `/usr/lib/jdv/libopenh264.so`. | `/usr/lib/jdv/libopenh264.so` |
 | `--web-dir DIR` | The web bundle. | The unit passes `/usr/share/jdv/web`. |
 | `--session-worker-path PATH` | Each session's worker program. It must be a regular file that only root can change, or `jdvd` refuses to start. Linux only. | `jdv-session-worker` next to `jdvd` (`/usr/lib/jdv/jdv-session-worker` in the package) |
