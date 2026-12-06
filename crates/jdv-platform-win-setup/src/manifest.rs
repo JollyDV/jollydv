@@ -36,7 +36,7 @@ pub enum Record {
     OpenH264 { on: bool, sha256: Option<String> },
     /// `-RemoteAddress` as given: `remote-address` TAB list.
     RemoteAddress(String),
-    /// `-JdvdArgs` as given: `jdvd-args` TAB string.
+    /// `-JdvdArgs` as given, with `--self-signed-ok` when `-SelfSignedOk` added it: `jdvd-args` TAB string.
     JdvdArgs(String),
     /// The virtual display choice: `vdd` TAB `trust` TAB the catalog's SHA-256, or `vdd` TAB `off`. `parse` refuses
     /// `trust` without the hash and `off` with one.

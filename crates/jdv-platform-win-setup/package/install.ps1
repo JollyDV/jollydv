@@ -1,6 +1,6 @@
 #Requires -RunAsAdministrator
 # JollyDV for Windows: .\install.ps1 [-OpenH264 Yes|No] [-VirtualDisplay Trust|Off] [-RemoteAddress LIST]
-# [-JdvdArgs STRING] [-Yes]. Every decision is jdv-setup.exe's; this checks
+# [-JdvdArgs STRING] [-SelfSignedOk] [-Yes]. Every decision is jdv-setup.exe's; this checks
 # what only PowerShell can see.
 [CmdletBinding()]
 param(
@@ -8,6 +8,7 @@ param(
     [ValidateSet('Trust', 'Off')] [string] $VirtualDisplay,
     [string[]] $RemoteAddress,
     [string] $JdvdArgs,
+    [switch] $SelfSignedOk,
     [switch] $Yes
 )
 
@@ -33,6 +34,7 @@ if ($OpenH264) { $setupArgs += @('--openh264', $OpenH264.ToLowerInvariant()) }
 if ($VirtualDisplay) { $setupArgs += @('--virtual-display', $VirtualDisplay.ToLowerInvariant()) }
 if ($remote) { $setupArgs += @('--remote-address', $remote) }
 if ($JdvdArgs) { $setupArgs += @('--jdvd-args', $JdvdArgs) }
+if ($SelfSignedOk) { $setupArgs += '--self-signed-ok' }
 if ($Yes) { $setupArgs += '--yes' }
 
 $setup = Join-Path $PSScriptRoot 'jdv-setup.exe'

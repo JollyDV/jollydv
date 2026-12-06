@@ -26,6 +26,7 @@ fn install_minimal_and_full() {
             virtual_display: None,
             remote_address: None,
             jdvd_args: None,
+            self_signed_ok: false,
             yes: false,
         }
     );
@@ -33,6 +34,7 @@ fn install_minimal_and_full() {
         p(&[
             "install",
             "--yes",
+            "--self-signed-ok",
             "--jdvd-args",
             "--max-fps 30",
             "--remote-address",
@@ -49,6 +51,7 @@ fn install_minimal_and_full() {
             virtual_display: None,
             remote_address: Some("198.51.100.0/24,any".into()),
             jdvd_args: Some("--max-fps 30".into()),
+            self_signed_ok: true,
             yes: true,
         }
     );
@@ -110,6 +113,14 @@ fn refusals_name_the_problem() {
     refused(&["install", "--source", "D", "--source", "E"], "--source");
     refused(&["install", "--source"], "--source");
     refused(&["install", "--source", "D", "--yes", "--yes"], "--yes");
+    let twice = [
+        "install",
+        "--source",
+        "D",
+        "--self-signed-ok",
+        "--self-signed-ok",
+    ];
+    refused(&twice, "--self-signed-ok");
     refused(&["install"], "--source");
     refused(
         &["install", "--source", "D", "--openh264", "maybe"],

@@ -17,6 +17,8 @@ const PF: &str = r"C:\Program Files";
 const PD: &str = r"C:\ProgramData";
 const USERS: &str = "S-1-5-32-545";
 const USER: &str = "S-1-5-21-1000-2000-3000-1001";
+/// What `-SelfSignedOk`, which `opts` gives, adds to the service's command line.
+const OK: &str = "--self-signed-ok";
 
 #[rustfmt::skip]
 fn user() -> Principal { Principal::Other(USER.into()) }
@@ -55,7 +57,7 @@ fn machine() -> Machine {
 
 #[rustfmt::skip]
 fn opts() -> Options {
-    Options { source: SRC.into(), version: "0.2.0".into(), openh264: false, remote_address: None, jdvd_args: None, vdd_trust: None }
+    Options { source: SRC.into(), version: "0.2.0".into(), openh264: false, remote_address: None, jdvd_args: None, vdd_trust: None, self_signed_ok: true }
 }
 #[rustfmt::skip]
 fn trust() -> Options { Options { vdd_trust: Some(true), jdvd_args: Some("--max-fps 30".into()), ..opts() } }
@@ -97,7 +99,7 @@ fn a_clean_machine_gives_the_first_install_list_in_order() {
         dir("vdd"), file(r"vdd\MttVDD.dll"), file(r"vdd\MttVDD.inf"), file(r"vdd\mttvdd.cat"), file(r"vdd\vdd_settings.xml"),
         dir("web"), dir(r"web\assets"), file(r"web\assets\app.js"), file(r"web\index.html"),
         Step::CreateDir { path: DATA.into(), access: DirAccess::Data },
-        Step::CreateService { command_line: args::command_line(DIR, DATA, &[]) },
+        Step::CreateService { command_line: args::command_line(DIR, DATA, &[OK.into()]) },
         Step::SetServiceSid,
         Step::AddRule { program: at(DIR, "jdvd.exe"), scope: Scope::Any },
         Step::WriteUninstallKey { version: "0.2.0".into(), install_dir: DIR.into() },
@@ -117,7 +119,7 @@ fn openh264_scope_and_operator_tokens_reach_their_steps() {
     let o = Options { openh264: true, remote_address: Some("2001:db8::/32".into()), jdvd_args: Some("--max-fps 30".into()), ..opts() };
     let steps = plan_on(machine(), &o).1.expect("a plan");
     let data = steps.iter().position(|s| matches!(s, Step::CreateDir { path, .. } if path == DATA)).unwrap();
-    let tokens = ["--max-fps".to_owned(), "30".to_owned()];
+    let tokens = ["--max-fps".to_owned(), "30".to_owned(), OK.to_owned()];
     assert_eq!(steps[data + 1..data + 3], [
         Step::EnableOpenH264 { target: at(DIR, "openh264.dll") },
         Step::CreateService { command_line: args::command_line(DIR, DATA, &tokens) },
@@ -192,6 +194,25 @@ fn a_reparse_point_below_the_source_refuses() {
     let link = at(SRC, r"web\assets");
     let r = refused(with(|m| m.reparse(&link)), &opts(), &link);
     assert_eq!(r, Refusal::ReparsePoint(link));
+}
+
+/// The service serves every address, so an install wants a certificate or `-SelfSignedOk`, before any change.
+#[test]
+#[rustfmt::skip]
+fn an_install_wants_a_certificate_or_self_signed_ok() {
+    let given = |args: Option<&str>, ok| Options { jdvd_args: args.map(Into::into), self_signed_ok: ok, ..opts() };
+    for args in [None, Some("--max-fps 30")] {
+        let r = refused(machine(), &given(args, false), "--tls-cert");
+        assert!(r == Refusal::Args(ArgsError::NoCertificate) && r.to_string().contains("-SelfSignedOk"), "{r}");
+    }
+    let line = |o: &Options| plan_on(machine(), o).1.expect("a plan").into_iter()
+        .find_map(|s| if let Step::CreateService { command_line } = s { Some(command_line) } else { None }).expect("the service");
+    let ours = r#" --listen "0.0.0.0:8443" --data-dir "C:\ProgramData\JollyDV""#;
+    assert!(line(&given(Some("--tls-cert c --tls-key k"), false)).ends_with(&format!("{ours} --tls-cert c --tls-key k")));
+    assert!(line(&given(None, true)).ends_with(&format!("{ours} --self-signed-ok")));
+    // The operator's own `--listen` and acceptance are kept as written, and nothing is added.
+    let own = line(&given(Some("--self-signed-ok --listen [::]:8443"), true));
+    assert!(own.ends_with(r#"--data-dir "C:\ProgramData\JollyDV" --self-signed-ok --listen [::]:8443"#) && !own.contains("0.0.0.0"), "{own}");
 }
 
 #[test]
@@ -270,7 +291,7 @@ fn trust_adds_the_trust_and_driver_steps_before_the_service() {
     let (off, on) = (off.expect("a plan"), plan_on(machine(), &trust()).1.expect("a plan"));
     let i = off.iter().position(|s| matches!(s, Step::CreateService { .. })).unwrap();
     let vdd = |name: &str| at(DIR, &format!(r"vdd\{name}"));
-    let tokens = ["--display-mode".to_owned(), "1920x1080".to_owned(), "--max-fps".to_owned(), "30".to_owned()];
+    let tokens = ["--display-mode".to_owned(), "1920x1080".to_owned(), "--max-fps".to_owned(), "30".to_owned(), OK.to_owned()];
     assert_eq!(on[i..i + 6], [
         Step::AddTrust { catalog: vdd("mttvdd.cat"), thumbprint: SIGNER_THUMBPRINT.into() },
         Step::CreateVddDir, Step::WriteVddSettings { from: vdd("vdd_settings.xml") },
@@ -292,10 +313,10 @@ fn a_trust_install_records_each_item_and_off_records_the_choice() {
     let (records, cert) = (on_disk(&f), |added| Record::VddCert { thumbprint: SIGNER_THUMBPRINT.into(), added });
     for want in [Record::Vdd { trust: true, catalog_sha256: Some(CAT.sha256.into()) }, cert(true), Record::VddDir(SETTINGS_DIR.into()),
                  Record::VddFile(SETTINGS_FILE.into()), Record::VddDevice(r"ROOT\DISPLAY\0000".into()),
-                 Record::VddPackage("oem0.inf".into()), Record::JdvdArgs("--max-fps 30".into())] {
+                 Record::VddPackage("oem0.inf".into()), Record::JdvdArgs("--max-fps 30 --self-signed-ok".into())] {
         assert!(records.contains(&want), "{want:?} in {records:?}");
     }
-    assert!(f.machine.service.as_ref().unwrap().command_line.ends_with(r#"" --display-mode 1920x1080 --max-fps 30"#));
+    assert!(f.machine.service.as_ref().unwrap().command_line.ends_with(r#"" --display-mode 1920x1080 --max-fps 30 --self-signed-ok"#));
     assert_eq!(f.machine.root, Machine::clean().root);
     // Off: the plain install, and the choice recorded.
     let (mut f, steps) = plan_on(machine(), &opts());

@@ -40,7 +40,7 @@ fn install_on(mut m: Machine, scope: &str, vdd_trust: Option<bool>) -> Fake {
     files.iter().for_each(|f| m.file(&at(SRC, f), f, admin_only()));
     m.ship_vdd(SRC);
     let o = Options { source: SRC.into(), version: "0.1.0".into(), openh264: true, remote_address: Some(scope.into()),
-                      jdvd_args: Some("--max-fps 30".into()), vdd_trust };
+                      jdvd_args: Some("--max-fps 30".into()), vdd_trust, self_signed_ok: true };
     let mut f = Fake::new(m);
     let mut obs = plan::observe(&mut f, SRC).expect("observe");
     if vdd_trust.is_some() { plan::observe_vdd(&mut f, &mut obs, SRC, true).expect("observe"); }
