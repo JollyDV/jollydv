@@ -43,6 +43,13 @@ pub trait Platform: Send + Sync + 'static {
     /// `NotFound` when the name has no entry.
     fn account(&self, user: &str) -> io::Result<(String, u32)>;
 
+    /// Blocking test of the allow-list for an account other than root, `user` of `uid`, as at sign-in: whether
+    /// it is in an allowed group and at or above the first ordinary uid. An error is a refusal. A host that
+    /// doesn't answer refuses every account; a console host is never asked.
+    fn allowed(&self, _user: &str, _uid: u32) -> io::Result<bool> {
+        Ok(false)
+    }
+
     /// A console host's blocking re-check of the account at an attach, in `account`'s place: by the record `win` of
     /// the select's token, `None` for a token with none. A host without one refuses.
     fn recheck(&self, _win: Option<WinAccount>) -> Recheck {
@@ -293,6 +300,20 @@ impl<P: Platform> Registry<P> {
                         return Err(SelectError::AccountChanged);
                     }
                     _ => return Err(SelectError::Unavailable), // a failed lookup, or a panic in it
+                }
+                // The allow-list, as at sign-in, also off the lock; root is under `--allow-root` alone. A
+                // refusal, or a failed lookup, is another uid's answer.
+                let (r, u) = (this.clone(), user.clone());
+                if uid != 0
+                    && !matches!(
+                        tokio::task::spawn_blocking(move || r.platform.allowed(&u, uid)).await,
+                        Ok(Ok(true))
+                    )
+                {
+                    let (from, name) = (peer.to_canonical(), crate::login::user_field(&user));
+                    log::warn!(target: crate::login::AUDIT,
+                        "select refused from={from} reason=group uid={uid} user={name}");
+                    return Err(SelectError::Forbidden);
                 }
             }
             let mut rx = this.done.subscribe();
@@ -842,6 +863,8 @@ pub(crate) mod tests {
         pub(crate) exits: Mutex<Vec<oneshot::Sender<End>>>,
         /// Each name's account now, by name; one not here is `(name, 1000)`.
         pub(crate) accounts: Mutex<HashMap<String, Account>>,
+        /// The names the allow-list refuses (`None`) or whose lookup fails (`Some(kind)`); any other is allowed.
+        pub(crate) outside: Mutex<HashMap<String, Option<io::ErrorKind>>>,
     }
 
     /// An account as a lookup finds it: its own name and uid, or the error's kind.
@@ -862,6 +885,14 @@ pub(crate) mod tests {
             let now = self.accounts.lock().unwrap().get(user).cloned();
             now.unwrap_or_else(|| Ok((user.to_owned(), 1000)))
                 .map_err(io::Error::from)
+        }
+
+        fn allowed(&self, user: &str, _uid: u32) -> io::Result<bool> {
+            match self.outside.lock().unwrap().get(user) {
+                None => Ok(true),
+                Some(None) => Ok(false),
+                Some(Some(kind)) => Err((*kind).into()),
+            }
         }
 
         fn create(
@@ -1253,6 +1284,57 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(&a.channel, &b.channel), "1000 attaches");
         assert!(a.superseded.try_recv().is_ok());
         assert_eq!(*fake.uids.lock().unwrap(), [1000]);
+    }
+
+    /// A platform that doesn't answer the allow-list refuses every account.
+    #[test]
+    fn the_allow_list_refuses_by_default() {
+        struct Bare;
+        impl Platform for Bare {
+            fn account(&self, user: &str) -> io::Result<(String, u32)> {
+                Ok((user.to_owned(), 1000))
+            }
+            fn create(&self, _: &str, _: u32, _: &str, _: &Path, _: IpAddr) -> io::Result<Created> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+        }
+        assert!(!Bare.allowed("alice", 1000).unwrap_or(false));
+    }
+
+    /// A user taken out of the allowed groups after its sign-in is refused at its next select, own or named,
+    /// with a `select refused` line holding `reason=group`; so is one whose lookup fails. The holder is kept and
+    /// nothing is created; a member attaches, and root is under `--allow-root` alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_select_outside_the_allowed_groups_is_forbidden() {
+        use crate::log::capture;
+        let (r, fake) = setup(None);
+        let mut a = r.select("alice", ip(), &own()).await.unwrap();
+        let id = row(&r, &a).id;
+        for outside in [None, Some(io::ErrorKind::Other)] {
+            fake.outside.lock().unwrap().insert("alice".into(), outside);
+            for q in [own(), req(Role::Owner, None, Some(&id))] {
+                capture::start();
+                let got = r.select("alice", ip(), &q).await.err();
+                assert_eq!(got, Some(E::Forbidden), "{outside:?} {q:?}");
+                assert!(a.superseded.try_recv().is_err(), "the holder is kept");
+                let lines = capture::take().into_iter();
+                let lines: Vec<_> = lines.filter(|l| l.contains(" jdv::auth: ")).collect();
+                let want = r#"WARN jdv::auth: select refused from=192.0.2.1 reason=group uid=1000 user="alice""#;
+                assert_eq!(lines, [want]);
+            }
+        }
+        fake.outside.lock().unwrap().clear();
+        let b = r.select("alice", ip(), &own()).await.unwrap();
+        assert!(Arc::ptr_eq(&a.channel, &b.channel), "a member attaches");
+        // Root, outside every group, attaches with a token of uid 0.
+        fake.account_is("root", Ok(("root", 0)));
+        fake.outside.lock().unwrap().insert("root".into(), None);
+        let tokens = Arc::new(Mutex::new(crate::tokens::Tokens::default()));
+        let tok = crate::login::lock(&tokens).issue("root", 0, std::time::Instant::now());
+        let rv = Revoker::new(tokens, &tok.unwrap());
+        assert!(r.select_as("root", 0, ip(), &own(), rv).await.is_ok());
+        assert_eq!(fake.calls.load(SeqCst), 2);
     }
 
     /// The connection path takes any `Client`. The upgrade (upgrade.rs), the

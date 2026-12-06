@@ -1007,7 +1007,8 @@ async fn main() -> std::io::Result<()> {
     #[cfg(unix)]
     let platform = {
         let rt = tokio::runtime::Handle::current();
-        platform::LinuxPlatform::new(rt, layout, worker, cfg.allow_root)
+        let allowed = login::allow_list(cfg.allow_groups.clone());
+        platform::LinuxPlatform::new(rt, layout, worker, cfg.allow_root, allowed)
     };
     #[cfg(windows)]
     let platform = {
