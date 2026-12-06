@@ -11,6 +11,12 @@ All notable changes to JollyDV are listed here. To install it, see
   reconnect loop. The page now accepts control messages from the server up to the 32768 bytes the protocol allows
   (#33).
 
+### Windows (preview)
+
+- With the virtual display, a client that leaves while the new display still shows only black, in about its first
+  two minutes, no longer leaves the console on that display: the agent puts back the displays it found before it
+  exits, as it does when the client stays. Before, only `install.ps1 -VirtualDisplay Off` brought them back.
+
 ## v0.2.0-beta.4 (unreleased)
 
 ### Upgrading

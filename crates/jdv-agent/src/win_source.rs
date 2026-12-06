@@ -5,7 +5,7 @@
 //! runs a `Capture` on a thread that owns no window and no hook (PA-12), and no capture waits
 //! for an image without a bound. With `--display-mode`, the thread first makes the virtual
 //! display the console's one display, behind `Display`, and puts back what that replaced if
-//! the output it made then fails.
+//! the output it made then fails, or still gives only black when the agent ends.
 //!
 //! Every wait leaves a `capture_state` (spec/local-channel.md §1.2). Its reasons have none of
 //! their own for four of the waits, which take the nearest: a desktop call that fails,
@@ -316,6 +316,17 @@ impl<D: Desktop, G: Dup> Capture<D, G> {
         self.close();
     }
 
+    /// The agent is ending. Inside the check, once every frame with an update has been black,
+    /// what the apply replaced is put back now, as the window's end would have: no later start
+    /// puts it back, since each one finds the virtual display set. Otherwise nothing is called.
+    pub fn leave(&mut self) {
+        let black = |(_, watch): (_, &mut Watch)| watch.black;
+        if self.watched().is_some_and(black) {
+            let _ = self.desktop.follow(); // the input desktop's, as the apply's; or stays put
+            self.restore(&"the agent ended inside the window, every frame black");
+        }
+    }
+
     /// The recovery's action for a failed call, and the wait before the next attempt.
     fn fail(&mut self, (call, hr): Failure) -> Result<Step, String> {
         let action = on(call, hr);
@@ -521,6 +532,8 @@ struct Shared {
     /// epoch's first step, and its `input_desktop`, don't wait (#2247).
     woken: bool,
     quit: bool,
+    /// The capture thread has returned, and its `Capture` is dropped.
+    ended: bool,
     fatal: Option<String>,
 }
 
@@ -575,7 +588,11 @@ impl WinSource {
         let pair = Arc::new((Mutex::new(shared), Condvar::new()));
         let theirs = Arc::clone(&pair);
         let thread = std::thread::Builder::new().name("capture".into());
-        let spawned = thread.spawn(move || serve(make(), &theirs));
+        let spawned = thread.spawn(move || {
+            serve(make(), &theirs);
+            lock(&theirs).ended = true;
+            theirs.1.notify_all();
+        });
         spawned.expect("the capture thread starts"); // and is never joined
         Self(pair, patience)
     }
@@ -596,8 +613,9 @@ impl WinSource {
 }
 
 /// The capture thread: steps, each after the wait the last one asked for, until the source is
-/// dropped or a step is fatal. A pause ends a wait, and closes the duplication before the next
-/// step even when a `resume` came first: an epoch starts on a new duplication.
+/// dropped, when it calls `Capture::leave`, or a step is fatal. A pause ends a wait, and
+/// closes the duplication before the next step even when a `resume` came first: an epoch
+/// starts on a new duplication.
 fn serve<D: Desktop, G: Dup>(mut cap: Capture<D, G>, pair: &Pair) {
     let mut wait = Duration::ZERO;
     loop {
@@ -614,7 +632,9 @@ fn serve<D: Desktop, G: Dup>(mut cap: Capture<D, G>, pair: &Pair) {
             s.woken = false; // the step below is the epoch's first
         }
         if s.quit {
-            return; // before a step, which would make a duplication
+            drop(s);
+            cap.leave(); // before a step, which would make a duplication
+            return;
         }
         drop(s);
         let step = cap.step();
@@ -677,10 +697,17 @@ impl crate::control::Source for WinSource {
     }
 }
 
-/// Tells the thread to end and does not wait for it: it may be inside an acquire.
+/// How long dropping the source waits for the capture thread to end.
+// draft: with the writer's 1 s drain, inside spec/local-channel.md §1.2's 2 s after `shutdown`
+const LEAVE: Duration = Duration::from_secs(1);
+
+/// Tells the thread to end, and waits for it for `LEAVE` at most: it may be inside an acquire,
+/// or putting the display back (`Capture::leave`), which the process's exit would cut short.
 impl Drop for WinSource {
     fn drop(&mut self) {
         let _ = self.set(|s| s.quit = true);
+        let pair = &*self.0;
+        drop(pair.1.wait_timeout_while(lock(pair), LEAVE, |s| !s.ended));
     }
 }
 
@@ -1479,5 +1506,73 @@ mod tests {
         // fatal code, put nothing back.
         assert!(c.step().is_err());
         assert_eq!(screen.borrow().log, ["read", APPLY, "open", "open"]);
+    }
+
+    #[test]
+    fn leaving_inside_the_window_with_only_black_frames_restores_once() {
+        let (mut c, screen) = shown(Some(FHD), vec![], vec![black(), black()]);
+        screen.borrow_mut().tick = Duration::from_secs(1);
+        assert_eq!(after(&mut c, &screen, 2), 0);
+        c.leave();
+        assert_eq!((restores(&screen), c.dup.0.2), (1, false));
+        c.leave();
+        assert_eq!(screen.borrow().log, ["read", APPLY, "open", "restore"]);
+    }
+
+    #[test]
+    fn leaving_outside_the_black_window_changes_nothing() {
+        let alone = vec![target(Kind::Virtual, Some((0, FHD)))];
+        let applied = ["read", APPLY, "open"];
+        // No `--display-mode`; nothing to set; content inside the window; no updated frame yet.
+        for (want, reads, frames, log) in [
+            (None, vec![], vec![black()], &["open"][..]),
+            (Some(FHD), vec![Ok(alone)], vec![black()], &["read", "open"]),
+            (Some(FHD), vec![], vec![black(), raw()], &applied),
+            (Some(FHD), vec![], vec![], &applied),
+        ] {
+            let (mut c, screen) = shown(want, reads, frames);
+            screen.borrow_mut().tick = Duration::from_secs(1);
+            assert_eq!(after(&mut c, &screen, 3), 0);
+            c.leave();
+            assert_eq!(screen.borrow().log, log);
+        }
+        // The window's end put the display back already: leaving puts back nothing more.
+        let (mut c, screen) = shown(Some(FHD), vec![], vec![black()]);
+        screen.borrow_mut().tick = Duration::from_secs(200);
+        assert_eq!(after(&mut c, &screen, 1), 1);
+        c.leave();
+        assert_eq!(restores(&screen), 1);
+    }
+
+    /// A `Screen` made on the capture thread, which tells the test of each restore.
+    struct Told(Screen, Sender<()>);
+
+    #[rustfmt::skip]
+    impl Display for Told {
+        fn read(&mut self) -> Result<(Vec<Target>, Vec<Option<String>>), Fail> { self.0.read() }
+        fn apply(&mut self, decision: &Decision) -> Result<(), Fail> { self.0.apply(decision) }
+        fn restore(&mut self) -> Result<(), Fail> { let _ = self.1.send(()); self.0.restore() }
+        fn now(&mut self) -> Duration { self.0.now() }
+    }
+
+    #[test]
+    fn dropping_the_source_inside_the_black_window_restores_before_it_returns() {
+        // A black frame keeps the check open; a frame with content ends it.
+        for (frame, restored) in [(black(), 1), (raw(), 0)] {
+            let ((feed, next), (log, _logged), (told, restores)) =
+                (channel(), channel(), channel());
+            let make = move || {
+                let c = Capture::new(Fake::new(r"WinSta0\Default", "Default"), Fed(next, log));
+                c.showing(Some(FHD), Box::new(Told(Screen::default(), told)))
+            };
+            let mut s = WinSource::spawn((4, 2), LONG, make);
+            feed.send(frame).unwrap();
+            assert!(s.capture().is_ok(), "the frame was judged");
+            // A leave: `pause`, then `shutdown`, which drops the source.
+            s.pause().unwrap();
+            drop(feed);
+            drop(s);
+            assert_eq!(restores.try_iter().count(), restored);
+        }
     }
 }
