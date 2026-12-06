@@ -597,7 +597,9 @@ async fn serve_with<P: Platform>(
         .map(|(c, k)| (c.as_path(), k.as_path()));
     let tls = tls::server_config(operator, &cfg.tls_dir, &cfg.listen)
         .map_err(|e| io::Error::other(TlsRefused(e.to_string())))?;
-    let acceptor = TlsAcceptor::from(tls);
+    // Once, for the operator to compare with what a browser shows.
+    log::info!(target: "jdv::tls", "{}", tls.log_line());
+    let acceptor = TlsAcceptor::from(tls.config);
     // A build without WebTransport has no listener to start; main.rs refuses the flag at the parse.
     #[cfg(not(feature = "webtransport"))]
     if cfg.webtransport {
@@ -2675,6 +2677,31 @@ pub(crate) mod tests {
         assert!(!body.is_empty());
         let keyless = |l: &String| !l.contains("PRIVATE") && body.iter().all(|b| !l.contains(b));
         assert!(lines.iter().all(keyless), "{lines:?}");
+    }
+
+    /// The start logs the fingerprint once, and it is the SHA-256 of the certificate a client is served: the
+    /// built-in one, then an operator's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_start_logs_the_fingerprint_of_the_certificate_served() {
+        use sha2::{Digest, Sha256};
+        for (operator, tail) in [(false, " (built-in)"), (true, "")] {
+            crate::log::capture::start();
+            let f = start(&format!("fingerprint-{operator}"), operator).await;
+            let t = connect(&f).await;
+            let served = t.get_ref().1.peer_certificates().unwrap()[0].to_vec();
+            let digits: String = Sha256::digest(&served)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let lines = crate::log::capture::take();
+            let logged: Vec<_> = lines
+                .iter()
+                .filter(|l| l.contains("certificate sha256"))
+                .collect();
+            let want = format!("INFO jdv::tls: certificate sha256 {digits}{tail}");
+            assert_eq!(logged, [&want], "{lines:?}");
+        }
     }
 
     #[cfg(unix)]

@@ -30,17 +30,17 @@ fn judged(files: &impl Trusted, path: &Path) -> io::Result<Vec<u8>> {
     Ok(body)
 }
 
-/// The bytes of `cert` and `key`, written first, for `names`, into `dir`, which must be a directory already,
-/// unless both are there. A found pair is kept whatever names it holds: deleting it is how the operator has it
-/// made again. A pair refused just after its write is removed; a found one is kept, and the error says how to
-/// replace it.
+/// The bytes of `cert` and `key`, and whether this call wrote them: they are written first, for `names`, into
+/// `dir`, which must be a directory already, unless both are there. A found pair is kept whatever names it
+/// holds: deleting it is how the operator has it made again. A pair refused just after its write is removed; a
+/// found one is kept, and the error says how to replace it.
 pub(crate) fn own_pair(
     files: &impl Trusted,
     dir: &Path,
     cert: &Path,
     key: &Path,
     names: &[String],
-) -> io::Result<(Vec<u8>, Vec<u8>)> {
+) -> io::Result<(Vec<u8>, Vec<u8>, bool)> {
     let found = cert.exists() && key.exists();
     if !found {
         let unwritten = |e: io::Error| named(dir, format!("cannot write the TLS pair there: {e}"));
@@ -52,7 +52,7 @@ pub(crate) fn own_pair(
         })
         .map_err(unwritten)?;
     }
-    let pair = judged(files, key).and_then(|k| Ok((judged(files, cert)?, k)));
+    let pair = judged(files, key).and_then(|k| Ok((judged(files, cert)?, k, !found)));
     pair.map_err(|e| {
         if found {
             let (c, k) = (cert.display(), key.display());
@@ -184,7 +184,7 @@ mod tests {
         let (cert, key) = paths(&s.0);
         let seen = seam(&s.0, Ok(private()), Ok(private()));
         let pair = own_pair(&seen, &s.0, &cert, &key, &[]).expect("written");
-        assert_eq!(pair, (CERT.to_vec(), KEY.to_vec()));
+        assert_eq!(pair, (CERT.to_vec(), KEY.to_vec(), true), "written now");
         let each = vec![(key.clone(), MAX), (cert.clone(), MAX)];
         assert_eq!(*seen.reads.borrow(), each);
         assert_eq!(MAX, 65_536);
@@ -197,7 +197,7 @@ mod tests {
         // Found the next time: judged again, never written again.
         let again = seam(&s.0, Ok(private()), Ok(private()));
         let pair = own_pair(&again, &s.0, &cert, &key, &[]).expect("found");
-        assert_eq!(pair, (CERT.to_vec(), KEY.to_vec()));
+        assert_eq!(pair, (CERT.to_vec(), KEY.to_vec(), false), "found, not new");
         assert_eq!(*again.reads.borrow(), each);
         assert_eq!(listing(&s.0), written);
     }

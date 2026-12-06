@@ -54,6 +54,44 @@ pub fn exposure_refusal(
     ))
 }
 
+/// Whose certificate jdvd serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The operator's, from `--tls-cert`.
+    Operator,
+    /// jdvd's own, self-signed; `new` when this start made it, for the first time or again.
+    BuiltIn { new: bool },
+}
+
+/// The TLS configuration jdvd serves with, and the certificate in it.
+pub struct Served {
+    pub config: Arc<ServerConfig>,
+    /// The [`fingerprint`] of the leaf certificate.
+    pub sha256: String,
+    pub source: Source,
+}
+
+impl Served {
+    /// The line jdvd logs once at its start, for an operator to compare with what a browser shows.
+    pub fn log_line(&self) -> String {
+        let whose = match self.source {
+            Source::Operator => "",
+            Source::BuiltIn { new: false } => " (built-in)",
+            Source::BuiltIn { new: true } => " (built-in, new)",
+        };
+        format!("certificate sha256 {}{whose}", self.sha256)
+    }
+}
+
+/// A certificate's fingerprint: the SHA-256 of its DER, as 64 lowercase hexadecimal digits.
+pub fn fingerprint(der: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(der)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The file beside the built-in pair that lists the names its certificate was made for, one a line.
 #[cfg(unix)]
 const NAMES: &str = "names";
@@ -97,12 +135,13 @@ fn host_name() -> Option<String> {
 /// Builds the server config from `operator` (certificate and key PEM paths) if given, else from the self-signed
 /// pair in `dir`. That pair is made for the host's name, `localhost` and the `listen` addresses ([`own_names`]):
 /// on unix it is made when it is not there and again when the names it was made for, listed in the file `names`
-/// beside it, are not these; on Windows it is made when it is not there (win_tls.rs).
+/// beside it, are not these; on Windows it is made when it is not there (win_tls.rs). The answer says whose
+/// certificate it is, whether this call made it, and its fingerprint.
 pub fn server_config(
     operator: Option<(&Path, &Path)>,
     dir: &Path,
     listen: &[SocketAddr],
-) -> io::Result<Arc<ServerConfig>> {
+) -> io::Result<Served> {
     config_for(operator, dir, &own_names(host_name().as_deref(), listen))
 }
 
@@ -111,14 +150,14 @@ fn config_for(
     operator: Option<(&Path, &Path)>,
     dir: &Path,
     names: &[String],
-) -> io::Result<Arc<ServerConfig>> {
+) -> io::Result<Served> {
     let own = (dir.join("cert.pem"), dir.join("key.pem"));
-    let (cert, key) = match operator {
+    let ((cert, key), source) = match operator {
         Some((c, k)) => {
             eprintln!("jdvd: TLS: using operator certificate {}", c.display());
             #[cfg(unix)]
             warn_if_shared(k);
-            (fs::read(c)?, fs::read(k)?)
+            ((fs::read(c)?, fs::read(k)?), Source::Operator)
         }
         #[cfg(unix)]
         None => {
@@ -140,26 +179,35 @@ fn config_for(
                      host's and the listen addresses; made a new one ({own_pair})"
                 ),
             }
-            (fs::read(&own.0)?, fs::read(&own.1)?)
+            let pair = (fs::read(&own.0)?, fs::read(&own.1)?);
+            (pair, Source::BuiltIn { new })
         }
         // The bytes of the handles judged `Private`, the pair written first when it is not there.
         #[cfg(windows)]
         None => {
             let files = jdv_platform_win::trusted::Win32;
-            let pair = crate::win_tls::own_pair(&files, dir, &own.0, &own.1, names)?;
+            let (cert, key, new) = crate::win_tls::own_pair(&files, dir, &own.0, &own.1, names)?;
             eprintln!("jdvd: TLS: using the self-signed pair in {}", dir.display());
-            pair
+            ((cert, key), Source::BuiltIn { new })
         }
     };
     let chain = CertificateDer::pem_slice_iter(&cert)
         .collect::<Result<Vec<_>, _>>()
         .map_err(other)?;
+    let leaf = chain
+        .first()
+        .ok_or_else(|| other("no certificate in the PEM"))?;
+    let sha256 = fingerprint(leaf);
     let key = PrivateKeyDer::from_pem_slice(&key).map_err(other)?;
     let cfg = ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .map_err(other)?;
-    Ok(Arc::new(cfg))
+    Ok(Served {
+        config: Arc::new(cfg),
+        sha256,
+        source,
+    })
 }
 
 /// How far a pinned certificate's `notBefore` lies before it is made (1 hour).
@@ -312,7 +360,7 @@ pub(crate) fn write_pair(
 #[cfg(test)]
 pub(crate) fn test_config(dir: &Path) -> Arc<ServerConfig> {
     #[cfg(unix)]
-    return server_config(None, dir, &[]).unwrap();
+    return server_config(None, dir, &[]).unwrap().config;
     #[cfg(not(unix))]
     {
         let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
@@ -320,7 +368,7 @@ pub(crate) fn test_config(dir: &Path) -> Arc<ServerConfig> {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(&c, ck.cert.pem()).unwrap();
         std::fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
-        server_config(Some((&c, &k)), dir, &[]).unwrap()
+        server_config(Some((&c, &k)), dir, &[]).unwrap().config
     }
 }
 
@@ -575,6 +623,70 @@ mod tests {
         config_for(Some((&c, &k)), &s.0, &own_names(Some("box-7"), &[])).unwrap();
         assert_eq!(fs::read_to_string(&c).unwrap(), ck.cert.pem());
         assert!(!s.0.join("names").exists());
+    }
+
+    /// The SHA-256 of `abc`, from the standard's own examples.
+    #[test]
+    fn a_known_der_gives_its_known_digest() {
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(fingerprint(b"abc"), abc);
+    }
+
+    #[test]
+    fn the_log_line_says_whose_certificate_it_is() {
+        let config = test_config(&scratch("line").0);
+        let mut served = Served {
+            config,
+            sha256: "0f".repeat(32),
+            source: Source::Operator,
+        };
+        let digits = "0f".repeat(32);
+        assert_eq!(served.log_line(), format!("certificate sha256 {digits}"));
+        served.source = Source::BuiltIn { new: false };
+        assert_eq!(
+            served.log_line(),
+            format!("certificate sha256 {digits} (built-in)")
+        );
+        served.source = Source::BuiltIn { new: true };
+        assert_eq!(
+            served.log_line(),
+            format!("certificate sha256 {digits} (built-in, new)")
+        );
+    }
+
+    /// The fingerprint is of the certificate in the file, and the pair is new only at the start that made it.
+    #[cfg(unix)]
+    #[test]
+    fn the_served_fingerprint_is_the_certificates_and_a_made_pair_is_new() {
+        let s = scratch("served");
+        let on_disk = || {
+            let der = CertificateDer::from_pem_file(s.0.join("cert.pem")).unwrap();
+            fingerprint(&der)
+        };
+        let names = own_names(Some("box-7"), &[]);
+        let made = config_for(None, &s.0, &names).unwrap();
+        assert_eq!(
+            (made.source, &made.sha256),
+            (Source::BuiltIn { new: true }, &on_disk())
+        );
+        assert_eq!(made.sha256.len(), 64);
+        let kept = config_for(None, &s.0, &names).unwrap();
+        assert_eq!(
+            (kept.source, &kept.sha256),
+            (Source::BuiltIn { new: false }, &made.sha256)
+        );
+        let remade = config_for(None, &s.0, &own_names(None, &[])).unwrap();
+        assert_eq!(
+            (remade.source, &remade.sha256),
+            (Source::BuiltIn { new: true }, &on_disk())
+        );
+        assert_ne!(remade.sha256, made.sha256);
+        let operator = (s.0.join("cert.pem"), s.0.join("key.pem"));
+        let theirs = config_for(Some((&operator.0, &operator.1)), &s.0, &names).unwrap();
+        assert_eq!(
+            (theirs.source, theirs.sha256),
+            (Source::Operator, on_disk())
+        );
     }
 
     #[cfg(unix)]
