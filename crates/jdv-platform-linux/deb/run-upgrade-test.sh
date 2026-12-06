@@ -1,7 +1,8 @@
 #!/bin/bash
 # run-upgrade-test.sh OLD NEW TRANS [SCENARIO]: runs test-upgrade.sh as root in a privileged ubuntu:24.04 container
 # with systemd as PID 1, as run-install-test.sh does.
-# OLD is the jdv package, NEW the jollydv package, TRANS the transitional jdv package. SCENARIO defaults to `all`.
+# OLD is the jdv package (in `from-release`, a released jollydv package), NEW the jollydv package, TRANS the
+# transitional jdv package. SCENARIO defaults to `all`.
 # Prints the test's output and exits with its status. The container is removed however the run ends.
 # JDV_BOOT_WAIT (seconds, default 120) bounds the wait for systemd to come up.
 set -euo pipefail

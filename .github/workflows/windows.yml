@@ -1,5 +1,6 @@
 # Windows CI on GitHub's hosted runner. Job `msvc`: the x86_64-pc-windows-msvc release build with the static C
-# runtime and the unit tests; on main, also the artifact `jdv-win-msvc`, the build that Windows test machines run.
+# runtime and the unit tests; on the default branch, also the artifact `jdv-win-msvc`, the build that Windows test
+# machines run.
 # Job `probe`: the Windows probe, by manual dispatch, which fails only on a failed build. Jobs `roundtrip-bin`,
 # `roundtrip-zip` and `roundtrip`: the installer's round trip on the runner, from a zip packed as a release packs it.
 # No job reads a secret.
@@ -38,15 +39,15 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: "msvc: the build, tests and (on main) the artifact; probe: the probe's PA-83 and PA-90 run; roundtrip: the installer's round trip"
+        description: "msvc: the build, tests and (on the default branch) the artifact; probe: the probe's PA-83 and PA-90 run; roundtrip: the installer's round trip"
         type: choice
         options: [msvc, probe, roundtrip]
         default: msvc
 
-# Runs are grouped per ref: a pull request's newer push cancels its older
-# run, and main's pushes queue: one runs, one waits, and a newer push replaces the waiting one (which reads
-# `cancelled`), so a running build is never cancelled. A probe dispatch has a group of its own
-# so that it never waits behind or replaces the run that makes main's artifact.
+# Runs are grouped per ref: a pull request's newer push cancels its older run, and the default branch's pushes queue:
+# one runs, one waits, and a newer push replaces the waiting one (which reads `cancelled`), so a running build is never
+# cancelled. A probe dispatch has a group of its own so that it never waits behind or replaces the run that makes the
+# default branch's artifact.
 concurrency:
   group: windows-${{ github.ref }}-${{ inputs.job || 'msvc' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -71,8 +72,8 @@ jobs:
     timeout-minutes: 60 # a first bound, until five push runs have been measured
     env:
       RUSTFLAGS: "-C target-feature=+crt-static" # the static C runtime (target builds only, not build scripts)
-      # The artifact on a push to main, and on a dispatch on main.
-      ARTIFACT: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      # The artifact on a push to the default branch, and on a dispatch there.
+      ARTIFACT: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,9 +83,9 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       # The cargo cache: the cargo registry and target directory, keyed on Cargo.lock and the
-      # toolchain under the ISO week, refreshed from main only. Every run restores; only a push to main saves (the
-      # `cargo cache save` step below), and only when the exact key missed: the dependency set or the toolchain
-      # changed, or the week rolled, so a cold build runs at least weekly. A pull-request run never saves.
+      # toolchain under the ISO week, refreshed from the default branch only. Every run restores; only a push there
+      # saves (the `cargo cache save` step below), and only when the exact key missed: the dependency set or the
+      # toolchain changed, or the week rolled, so a cold build runs at least weekly. A pull-request run never saves.
       - name: cache week (ISO)
         id: week
         shell: bash
@@ -147,6 +148,7 @@ jobs:
       # The unit tests. `cargo test` runs no #[ignore] test, so a test marked
       # #[ignore = "box: <reason>"] (needs the console session, a named desktop, SYSTEM, a service or the box's
       # display) doesn't run here; never pass --ignored or --include-ignored until that class is known to pass here.
+      # The class #[ignore = "runner: ..."] is the round trip, which the job `roundtrip` runs with --ignored.
       - name: cargo test (x86_64-pc-windows-msvc)
         shell: bash
         run: |
@@ -154,9 +156,9 @@ jobs:
           # shellcheck disable=SC2086
           cargo test --locked --target x86_64-pc-windows-msvc $JDV_WIN_CRATES 2>&1 \
             | tee "$RUNNER_TEMP/msvc-logs/test.log"
-      # A push to main saves after the build and the tests passed, under the key the restore
+      # A push to the default branch saves after the build and the tests passed, under the key the restore
       # computed, unless that exact key was restored. Never on a pull request or a dispatch.
-      - name: cargo cache save (main pushes only)
+      - name: cargo cache save (default-branch pushes only)
         if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -306,11 +308,11 @@ jobs:
   # refusals (no -RemoteAddress, no certificate) with the machine left as it was. Three jobs, as release.yml makes its
   # zip: the binaries on Windows, the zip on Linux by the same build-zip.sh, then the test on Windows from that zip,
   # extracted into a directory protected as docs/INSTALL.md says. The test is #[ignore]d, so `msvc` lists it as
-  # ignored; here it runs with --ignored. On a dispatch with job roundtrip, a push to develop and a pull request; it is
-  # not a required check. The display driver's part (JDV_SETUP_ROUNDTRIP_VDD) stays off.
+  # ignored; here it runs with --ignored. On a dispatch with job roundtrip and a push to the default branch; it is not
+  # a required check. The display driver's part (JDV_SETUP_ROUNDTRIP_VDD) stays off.
   roundtrip-bin:
     name: roundtrip-bin
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop') || inputs.job == 'roundtrip'
+    if: (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || inputs.job == 'roundtrip'
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -435,6 +437,9 @@ jobs:
         shell: bash
         env:
           JDV_SETUP_ROUNDTRIP: "1"
+        # A filter that matches nothing passes with 0 tests: require the one test's pass.
         run: |
+          set -o pipefail
           cargo test --locked --target x86_64-pc-windows-msvc -p jdv-platform-win-setup --test roundtrip_windows \
-            -- --ignored --exact the_windows_round_trip --nocapture
+            -- --ignored --exact the_windows_round_trip --nocapture 2>&1 | tee "$RUNNER_TEMP/roundtrip.log"
+          grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/roundtrip.log"

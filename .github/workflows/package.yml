@@ -1,8 +1,8 @@
-# The .deb build, lint and container install test, then the transitional package and the upgrade test from v0.1.0's
-# package. Its artifact is what a clean-machine install check installs. The pull_request paths are kept narrow on
-# purpose: a red run blocks the merge where the repository's rules require it, so a packaging, Docker or
-# OpenH264-download fault must not turn every crate's PR red. A push to develop or main uses the wide set; a red run
-# there blocks no PR.
+# The .deb build, lint and container install test, then the transitional package and the upgrade tests from v0.1.0's
+# package and from the newest earlier release's. Its artifact is what a clean-machine install check installs. The
+# pull_request paths are kept narrow on purpose: a red run blocks the merge where the repository's rules require it,
+# so a packaging, Docker or OpenH264-download fault must not turn every crate's PR red. A push to develop or main
+# uses the wide set; a red run there blocks no PR.
 name: package
 
 on:
@@ -42,11 +42,11 @@ jobs:
         with:
           persist-credentials: false # no build step can read GITHUB_TOKEN
       # The upgrade test's old package is v0.1.0's packaging (below): its tag is looked up and fetched here. A
-      # repository whose history starts after v0.1.0 has no such tag: the upgrade test is then skipped, and says so.
-      # Once it has releases of its own, the test can upgrade from the newest earlier one instead. The token reaches
-      # git in this step only, through its environment (not argv, not .git/config), and the step runs before any
-      # install or build step, so no `git` shim a build puts on PATH sees it here; the checkout keeps none. (The
-      # checkout's own post-job cleanup still runs `git` from PATH with the token in its environment.)
+      # repository whose history starts after v0.1.0 has no such tag: the upgrade test is then skipped, and says so;
+      # the upgrade test from the newest earlier release (next step) still runs. The token reaches git in this step
+      # only, through its environment (not argv, not .git/config), and the step runs before any install or build
+      # step, so no `git` shim a build puts on PATH sees it here; the checkout keeps none. (The checkout's own
+      # post-job cleanup still runs `git` from PATH with the token in its environment.)
       - name: Look for the v0.1.0 tag
         id: old
         env:
@@ -64,6 +64,44 @@ jobs:
              echo "present=false" >> "$GITHUB_OUTPUT" ;;
           *) echo "::error::cannot list origin's tags (git ls-remote exited $rc)"; exit 1 ;;
           esac
+      # The old package of the upgrade test from a release: the jollydv .deb of the newest published release that
+      # sorts below this build. build-deb.sh versions this build as Cargo.toml's version followed by `~git`, the date
+      # and the commit, so a release of that very version is passed over. The .deb is checked against the release's
+      # SHA256SUMS. With no such release the test is skipped, and says so. As above, the token is this step's alone,
+      # and the step runs before any install or build step.
+      - name: Fetch the newest earlier release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ws=$(python3 -I -c 'import tomllib
+          print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          below="${ws//-/\~}~git"  # the Debian form of this build's version, without its date and commit
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | .tag_name')
+          tag='' v=''
+          for t in $tags; do
+            [[ $t =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || continue
+            d=${t#v}; d=${d//-/\~}
+            dpkg --compare-versions "$d" lt "$below" || continue
+            [ -z "$tag" ] || dpkg --compare-versions "$d" gt "$v" || continue
+            tag=$t v=$d
+          done
+          if [ -z "$tag" ]; then
+            echo "::notice::no published release below $ws: the upgrade test from a release is skipped"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          dir=$RUNNER_TEMP/release
+          mkdir -p "$dir"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$dir" \
+            --pattern 'jollydv_*_amd64.deb' --pattern SHA256SUMS
+          debs=("$dir"/jollydv_*_amd64.deb)
+          [ "${#debs[@]}" = 1 ] && [ -f "${debs[0]}" ] ||
+            { echo "::error::$tag has no single jollydv amd64 .deb"; exit 1; }
+          (cd "$dir" && sha256sum --check --ignore-missing --strict SHA256SUMS)  # fails when the .deb isn't listed
+          echo "::notice::the upgrade test from a release starts from $tag"
+          echo "present=true" >> "$GITHUB_OUTPUT"
       - name: Build dependencies (as ci.yml) and lintian
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libvpx-dev libclang-dev pkg-config lintian libpulse-dev cmake
       # the pinned toolchain, as ci.yml's
@@ -113,6 +151,13 @@ jobs:
       - name: Container upgrade test
         if: steps.old.outputs.present == 'true'
         run: crates/jdv-platform-linux/deb/run-upgrade-test.sh old-out/*.deb out/*.deb trans/*.deb
+      # The upgrade a user makes today, from the newest earlier release's package to this build's (test-upgrade.sh's
+      # from-release). The driver takes a transitional package too, which this scenario leaves unused.
+      - name: Container upgrade test from the newest earlier release
+        if: steps.release.outputs.present == 'true'
+        run: |
+          crates/jdv-platform-linux/deb/run-upgrade-test.sh "$RUNNER_TEMP"/release/jollydv_*_amd64.deb out/*.deb \
+            trans/*.deb from-release
       # The artifact keeps one flat folder: jollydv_<version>_amd64.deb and jdv_<version>_all.deb side by side.
       - name: Add the transitional .deb to the artifact
         run: cp trans/*.deb out/

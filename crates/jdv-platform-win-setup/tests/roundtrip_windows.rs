@@ -1,10 +1,10 @@
 //! The Windows round trip on a hosted CI runner: install, upgrade, uninstall and the refusals, on a real machine.
 //!
 //! It is `#[ignore]`d, so a plain `cargo test` lists it as ignored, never as passed: windows.yml's job `roundtrip` runs
-//! it with `--ignored`. Even then it runs only when `JDV_SETUP_ROUNDTRIP=1` and `JDV_SETUP_SOURCE` names an extracted
-//! release zip, elevated; else it prints `skipped: JDV_SETUP_ROUNDTRIP unset` and passes. It drives the built `jdv-setup` and reads the machine with
-//! Windows' own tools, each by its absolute System32 path. What it makes outside the two directories is under
-//! `std::env::temp_dir()`, removed on drop. The steps share one machine, so they run in order in one test.
+//! it with `--ignored`, elevated. Even then it prints `skipped: JDV_SETUP_ROUNDTRIP unset` and passes unless
+//! `JDV_SETUP_ROUNDTRIP=1`; with it, `JDV_SETUP_SOURCE` must name an extracted release zip, or the test fails. It
+//! drives the built `jdv-setup` and reads the machine with Windows' own tools, each by its absolute System32 path.
+//! What it makes outside the two directories is under `std::env::temp_dir()`, removed on drop. The steps share one machine, so they run in order in one test.
 #![cfg(windows)]
 
 use std::fs;
@@ -144,8 +144,10 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 /// `icacls /setowner` on `path` (with `tree`, on everything under it), else a panic with each try's output. A file just
-/// copied can be held for a moment, as the hosted runner's scan of a new file does: try five times, three seconds apart,
-/// and with /C report every file that fails.
+/// written can be held for a moment, as the hosted runner's scan of a new file does: try five times, three seconds
+/// apart, and with /C report every file that fails. With /C icacls exits 0 past a file it couldn't change: the
+/// witness's owner is judged by the install that must adopt the data directory; the two source refusals don't yet
+/// check their reason, so they don't judge theirs.
 #[rustfmt::skip]
 fn set_owner(path: &Path, owner: &str, tree: bool) {
     let mut args = vec![utf8(path), "/setowner", owner, "/C", "/Q"];
@@ -311,8 +313,7 @@ fn round_trip(source: &Path, run: usize) {
     fs::write(data.join("witness.txt"), "kept").expect("a witness in the data directory");
     // An install adopts the directory only if SYSTEM, Administrators or TrustedInstaller owns every file in it, and a
     // file the runner's account writes is owned by that account: give the witness to Administrators.
-    let owner = tool("icacls.exe", &[utf8(&data.join("witness.txt")), "/setowner", "*S-1-5-32-544", "/Q"]);
-    assert!(owner.0, "run {run}: icacls /setowner on the witness: {}", owner.1);
+    set_owner(&data.join("witness.txt"), "*S-1-5-32-544", false);
     let (code, out) = uninstall(&[]);
     assert!(code == 0 && data.join(KEPT_MARKER_NAME).is_file(), "run {run}, plain uninstall: {out}");
     let (code, out) = install(source);

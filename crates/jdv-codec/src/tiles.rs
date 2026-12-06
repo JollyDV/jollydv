@@ -264,12 +264,12 @@ mod tests {
         assert_eq!(classify(&stripes(6), 256, FULL), TileClass::Photographic);
     }
 
-    #[test]
-    fn bench_1080p_full_damage_under_10ms() {
+    /// A noisy 1080p frame (a worst-ish case) and one damage rectangle covering it.
+    fn noisy_1080p() -> (Vec<u8>, [Rect; 1]) {
         let (w, h) = (1920usize, 1080usize);
         let mut frame = vec![0u8; w * h * 4];
         for (i, b) in frame.iter_mut().enumerate() {
-            *b = (i.wrapping_mul(2654435761) >> 13) as u8; // noisy: worst-ish case
+            *b = (i.wrapping_mul(2654435761) >> 13) as u8;
         }
         let damage = [Rect {
             x: 0,
@@ -277,8 +277,27 @@ mod tests {
             w: w as u32,
             h: h as u32,
         }];
-        // The fastest of five runs: a shared CI runner only ever adds time, so the minimum still shows
-        // whether classification fits the bound, without one noisy run failing main.
+        (frame, damage)
+    }
+
+    #[test]
+    fn full_damage_1080p_classifies_every_tile() {
+        let (frame, damage) = noisy_1080p();
+        assert_eq!(
+            classify_damage(&frame, 1920 * 4, 1920, 1080, &damage).len(),
+            30 * 17
+        );
+    }
+
+    /// A wall-clock bound, which a shared CI runner can break at any time: run it by hand, on a quiet machine, with
+    /// `cargo test -p jdv-codec --release -- --ignored bench_`.
+    #[test]
+    #[ignore = "bench: a wall-clock bound; run it by hand with --ignored"]
+    fn bench_1080p_full_damage_under_10ms() {
+        let (w, h) = (1920usize, 1080usize);
+        let (frame, damage) = noisy_1080p();
+        // The fastest of five runs: other load only ever adds time, so the minimum shows whether classification
+        // fits the bound.
         let mut ms = f64::INFINITY;
         let mut r = Vec::new();
         for _ in 0..5 {

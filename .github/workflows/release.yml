@@ -2,8 +2,8 @@
 # the Windows preview zip, writes SHA256SUMS over the three, and creates a draft GitHub Release with the four files,
 # which a maintainer publishes by hand. The Release's notes are CHANGELOG.md's `## v<version>` section, its relative
 # links made absolute at the built commit; a release fails without that section. A dispatch (dry_run, the default) or
-# a pull request that changes this file or its tag script builds and checksums the same set into the artifact
-# `release-assets` and makes no release.
+# a pull request that changes this file, its tag script or the zip's scripts builds and checksums the same set into
+# the artifact `release-assets` and makes no release.
 # It fails closed: the tag must be v<Cargo.toml's workspace version>, a pre-release's on develop and a final version's
 # on main (.github/scripts/release-tag.sh), and still at the built commit when the draft is made; a release's .deb
 # must carry exactly that version; each of the three assets must be there, once; the packages must be the bytes built.
@@ -18,6 +18,7 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - ".github/scripts/release-tag.sh"
+      - "crates/jdv-platform-win-setup/package/**" # build-zip.sh and make-zip.py, which pack the release zip
   workflow_dispatch:
     inputs:
       dry_run:

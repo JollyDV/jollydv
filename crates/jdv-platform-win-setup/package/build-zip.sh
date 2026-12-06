@@ -22,7 +22,8 @@ for v in bin version sha repository out; do
   [ -n "${!v}" ] || { echo "build-zip.sh: --${v/bin/bin-dir} is required" >&2; exit 2; }
 done
 
-w=$(mktemp -d) && trap 'rm -rf "$w"' EXIT
+w=$(mktemp -d)
+trap 'rm -rf "$w"' EXIT
 mkdir -p "$w/licenses" "$w/vdd" "$w/dl" "$out"
 python3 -I crates/jdv-platform-linux/deb/notices.py --target x86_64-pc-windows-msvc --package jdvd \
   --package jdv-agent --package jdv-platform-win-setup . "$w/notices.txt"
