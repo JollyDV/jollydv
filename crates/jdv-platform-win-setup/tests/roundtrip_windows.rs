@@ -291,6 +291,10 @@ fn round_trip(source: &Path, run: usize) {
     // #2049: an uninstall without `--purge` keeps the data directory and its marker; an install adopts it.
     let data = known("ProgramData");
     fs::write(data.join("witness.txt"), "kept").expect("a witness in the data directory");
+    // An install adopts the directory only if SYSTEM, Administrators or TrustedInstaller owns every file in it, and a
+    // file the runner's account writes is owned by that account: give the witness to Administrators.
+    let owner = tool("icacls.exe", &[utf8(&data.join("witness.txt")), "/setowner", "*S-1-5-32-544", "/Q"]);
+    assert!(owner.0, "run {run}: icacls /setowner on the witness: {}", owner.1);
     let (code, out) = uninstall(&[]);
     assert!(code == 0 && data.join(KEPT_MARKER_NAME).is_file(), "run {run}, plain uninstall: {out}");
     let (code, out) = install(source);
