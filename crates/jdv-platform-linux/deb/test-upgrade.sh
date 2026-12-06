@@ -17,6 +17,7 @@ usage() {
 
 old='' new='' trans='' data='' scenario=''
 unit=jdvd.service
+defaults=/etc/default/jdvd
 lib=/usr/lib/jdv/libopenh264.so
 tls=/var/lib/jdv/tls
 pending=/run/jdv-restart-pending
@@ -30,7 +31,7 @@ export DEBIAN_FRONTEND=noninteractive
 confold=(-o Dpkg::Options::=--force-confold)
 failed=0
 why='' answer='' apt_out='' apt_err=''
-tls0='' admin0='' enabled0='' codec0='' pid0=''
+tls0='' admin0='' enabled0='' codec0='' pid0='' since=''
 
 # Prints check $1's line from its status $2 and the `why` it left.
 report() {
@@ -53,10 +54,11 @@ finish() {
     exit "$failed"
 }
 
-# $1 name, then a setup command: reported, and the run stops if it failed.
+# $1 name, then a setup command: reported, and the run stops if it failed. The time the upgrade begins is kept.
 must() {
     local name=$1 r
     shift
+    [ "$name" != upgrade ] || since=$(date '+%Y-%m-%d %H:%M:%S')
     "$@"
     r=$?
     report "$name" "$r"
@@ -353,6 +355,33 @@ check_tls() {
     [ "$(tls_sum 2>&1)" = "$tls0" ] || fail "the TLS pair changed"
 }
 
+# The `listen` check, of the jdvd started since the upgrade began: the unit is active and serves loopback only, its
+# journal says how to accept remote connections, and the admin's JDVD_OPTS is as it was.
+check_loopback() {
+    local got
+    systemctl is-active --quiet "$unit" || fail "$unit is $(systemctl is-active "$unit")" || return
+    ready || fail "jdvd doesn't answer or doesn't listen on 8443 after 30 s" || return
+    # As test-install.sh's only_loopback: the local addresses on 8443 that aren't loopback, or `nothing`.
+    got=$(ss -Htln 'sport = :8443' | python3 -c '
+import ipaddress, sys
+
+def loopback(local):
+    host = local.rsplit(":", 1)[0].strip("[]").split("%")[0]
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:  # "*": every address
+        return False
+
+socks = sorted({line.split()[3] for line in sys.stdin if line.strip()})
+print(" ".join(s for s in socks if not loopback(s)) if socks else "nothing")
+') || fail "reading the sockets on 8443 failed" || return
+    [ -z "$got" ] || fail "8443 listens on $got, not on loopback only" || return
+    journalctl -u "$unit" --since "$since" --no-pager -o cat |
+        grep -qF -e '--listen ADDR:PORT accepts remote connections' ||
+        fail "the journal doesn't say that --listen accepts remote connections" || return
+    grep -qxF -e "$opts" "$defaults" || fail "the admin's JDVD_OPTS is gone from $defaults"
+}
+
 # `both`: the live session held the restart back.
 check_held() {
     local pid
@@ -432,9 +461,12 @@ after_checks() {
     report tls $?
 }
 
-# The two purges; fails if either did, so that `all` stops before a dirty machine.
+# The `listen` check, once the upgraded jdvd runs (in `both`, after the held restart is made), then the two purges;
+# fails if either purge did, so that `all` stops before a dirty machine.
 purges() {
     local r1 r2
+    check_loopback
+    report listen $?
     check_purge_jdv
     r1=$?
     report purge-jdv "$r1"

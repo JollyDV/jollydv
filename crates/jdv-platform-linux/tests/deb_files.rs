@@ -166,6 +166,23 @@ fn the_licence_is_apache_2_0() {
     assert!(licence.contains("Version 2.0, January 2004"), "LICENSE");
 }
 
+/// The defaults file says where jdvd listens after the install and shows the two steps that expose a host.
+#[test]
+fn defaults_show_the_two_steps_that_expose_a_host() {
+    let defaults = fs::read_to_string(deb_dir().join("jdvd.default")).unwrap();
+    let at = |text: &str| defaults.find(text).unwrap_or_else(|| panic!("no {text:?}"));
+    let loopback = at("serves this machine only");
+    let first = at("#   1. --listen ADDR:PORT");
+    let second = at("#   2. A certificate");
+    assert!(loopback < first && first < second);
+    let rest = &defaults[second..];
+    assert!(rest.contains("--tls-cert and --tls-key") && rest.contains("--self-signed-ok"));
+    assert!(defaults.contains("With neither step, jdvd serves the loopback addresses only."));
+    // The example exposes a host both ways the file names.
+    assert!(defaults.contains("#   JDVD_OPTS=\"--listen 0.0.0.0:8443 --tls-cert "));
+    assert!(defaults.contains("#   JDVD_OPTS=\"--listen 0.0.0.0:8443 --self-signed-ok\""));
+}
+
 // `jdvd.default` names `--webtransport`, off by default.
 #[test]
 fn defaults_name_webtransport() {

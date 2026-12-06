@@ -4,6 +4,14 @@
 # its last value, so a flag here overrides either of those. Values can't contain spaces.
 # A change takes effect at `systemctl restart jdvd`, which ends every session.
 #
+# After the install jdvd serves this machine only: it listens on the loopback addresses, port 8443. Two steps
+# let other machines in:
+#   1. --listen ADDR:PORT for each address to serve on, for example --listen 0.0.0.0:8443 for every IPv4 address.
+#   2. A certificate browsers can verify, with --tls-cert and --tls-key. Or --self-signed-ok, to accept jdvd's own
+#      self-signed certificate there: browsers then warn, and can't tell this host from an impostor.
+# With step 1 alone jdvd refuses to start, and its journal says why.
+# With neither step, jdvd serves the loopback addresses only.
+#
 # The flags, with their defaults:
 #   --agent-path PATH       the agent binary (the unit passes /usr/lib/jdv/jdv-agent)
 #   --session-worker-path PATH  each session's worker, root-owned (default: /usr/lib/jdv/jdv-session-worker)
@@ -29,8 +37,10 @@
 #   --audio on|off          desktop sound to the browser; adds up to 96 kbit/s beside --max-bitrate-bps (default: on)
 #   --webtransport on|off   a second transport over UDP on the same port number (default: off; Linux only)
 #
-# Example, a certbot certificate:
-#   JDVD_OPTS="--tls-cert /etc/letsencrypt/live/example.org/fullchain.pem --tls-key /etc/letsencrypt/live/example.org/privkey.pem"
+# Example, every IPv4 address with a certbot certificate:
+#   JDVD_OPTS="--listen 0.0.0.0:8443 --tls-cert /etc/letsencrypt/live/example.org/fullchain.pem --tls-key /etc/letsencrypt/live/example.org/privkey.pem"
+# Example, every IPv4 address with jdvd's own certificate:
+#   JDVD_OPTS="--listen 0.0.0.0:8443 --self-signed-ok"
 JDVD_OPTS=""
 
 # The unit reads this file as its EnvironmentFile, so a variable set here reaches jdvd. Uncomment, on a line
