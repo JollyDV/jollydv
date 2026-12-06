@@ -755,7 +755,8 @@ async fn accept_tcp<P: Platform>(listener: TcpListener, sh: Arc<Shared<P>>, acce
         tune_quietly(&tcp, jdv_transport::socket::CONGESTION, &warned);
         // Before `admit`, so a source over its rate never takes a slot or evicts a holder.
         let limiter = &sh.router.limiter;
-        let limited = lock(limiter).check_conn(Conn::TlsHandshake, Source::from(peer.ip()), now());
+        let limited =
+            lock(limiter).check_conn(Conn::TlsHandshake, Source::from(peer.ip()), false, now());
         if limited.is_err() {
             lock(refusals).add(Refused::Rate, Via::Tcp, peer.ip());
             continue; // dropping `tcp` closes it
@@ -1009,7 +1010,7 @@ async fn route<P: Platform>(
     let mut r = match path.as_str() {
         "/ws" if get => {
             let src = Source::from(ip);
-            match lock(&sh.router.limiter).check_conn(Conn::WsUpgrade, src, now()) {
+            match lock(&sh.router.limiter).check_conn(Conn::WsUpgrade, src, false, now()) {
                 Ok(()) => ws(&sh, &slot, kill, clock.clone(), &mut req, ip),
                 Err(retry_after_s) => {
                     let mut r = error(S::TOO_MANY_REQUESTS, "rate_limited");
@@ -2652,7 +2653,7 @@ pub(crate) mod tests {
         let lo = Source::from(IpAddr::from([127, 0, 0, 1]));
         for _ in 0..240 {
             let mut rl = lock(&sh.router.limiter);
-            rl.check_conn(Conn::TlsHandshake, lo, now()).unwrap();
+            rl.check_conn(Conn::TlsHandshake, lo, false, now()).unwrap();
         }
         // #1681, as #1583: the connect, the accept and the close come through the kernel, on no
         // timer, so on the paused clock auto-advance could run out the second, or reach the

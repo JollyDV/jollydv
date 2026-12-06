@@ -441,7 +441,7 @@ mod tests {
         assert_eq!((f.p.calls.load(SeqCst), f.held()), (1, (1, 1)));
         // Only the validated attempt was counted: 59 of the minute's 60 remain.
         let mut rl = lock(&f.sh.router.limiter);
-        let mut quic = || rl.check_conn(Conn::QuicHandshake, LOOPBACK.into(), now());
+        let mut quic = || rl.check_conn(Conn::QuicHandshake, LOOPBACK.into(), false, now());
         assert_eq!((0..60).filter(|_| quic().is_ok()).count(), 59);
     }
 
@@ -450,7 +450,7 @@ mod tests {
         let f = Fx::start(false).await;
         for _ in 0..60 {
             let mut rl = lock(&f.sh.router.limiter);
-            rl.check_conn(Conn::QuicHandshake, LOOPBACK.into(), now())
+            rl.check_conn(Conn::QuicHandshake, LOOPBACK.into(), false, now())
                 .unwrap();
         }
         assert!(f.connect(&f.client).await.is_err());

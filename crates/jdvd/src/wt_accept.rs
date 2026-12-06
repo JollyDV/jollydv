@@ -33,7 +33,7 @@ pub fn decide(
         return Decision::Retry;
     }
     if limiter
-        .check_conn(Conn::QuicHandshake, src.into(), now)
+        .check_conn(Conn::QuicHandshake, src.into(), false, now)
         .is_err()
     {
         return Decision::Refuse(Refused::Rate);
@@ -63,7 +63,8 @@ mod tests {
 
     /// A connection admitted as the TCP accept loop admits it: its rate, then a slot.
     fn tcp(rl: &mut Limiter, l: &mut Limits, src: IpAddr, now: Instant) -> u64 {
-        rl.check_conn(Conn::TlsHandshake, src.into(), now).unwrap();
+        rl.check_conn(Conn::TlsHandshake, src.into(), false, now)
+            .unwrap();
         match l.admit(src.into(), false) {
             Admit::Accepted { id, .. } => id,
             Admit::Refused => panic!("refused"),
@@ -79,12 +80,12 @@ mod tests {
         assert_eq!(l.count(), 0);
         for _ in 0..60 {
             assert_eq!(
-                rl.check_conn(Conn::QuicHandshake, ip(1).into(), now),
+                rl.check_conn(Conn::QuicHandshake, ip(1).into(), false, now),
                 Ok(())
             );
         }
         assert!(
-            rl.check_conn(Conn::QuicHandshake, ip(1).into(), now)
+            rl.check_conn(Conn::QuicHandshake, ip(1).into(), false, now)
                 .is_err()
         );
     }
@@ -100,7 +101,7 @@ mod tests {
         assert_eq!(l.count(), 64);
         // Source 2 has used its 60 QUIC handshakes this minute, without taking a slot.
         for _ in 0..60 {
-            rl.check_conn(Conn::QuicHandshake, ip(2).into(), now)
+            rl.check_conn(Conn::QuicHandshake, ip(2).into(), false, now)
                 .unwrap();
         }
         for _ in 0..10 {

@@ -7,7 +7,8 @@
 //!
 //! A source gets 240 TLS handshakes a minute but 60 WebSocket upgrades: a browser's page load
 //! opens several TLS connections, and several browsers can share one NAT address. A QUIC
-//! handshake (WebTransport) has a count of its own, 60 a minute.
+//! handshake (WebTransport) has a count of its own, 60 a minute. A source the caller marks
+//! trusted is counted for none of the three.
 //!
 //! Each per-source map (the attempts, the TLS and QUIC handshakes and the upgrades) holds at most 1024 IPv4
 //! addresses and 256 IPv4 /24s, and 1024 IPv6 /64s and 256 IPv6 /48s, each tier capped on its
@@ -465,9 +466,18 @@ impl Limiter {
     }
 
     /// TLS and QUIC handshakes and WebSocket upgrades: `Err(retry_after_s)` means 429, a closed
-    /// handshake or a refused QUIC attempt.
-    pub fn check_conn(&mut self, kind: Conn, source: Source, now: Instant) -> Result<(), u64> {
+    /// handshake or a refused QUIC attempt. A `trusted` source is neither counted nor refused.
+    pub fn check_conn(
+        &mut self,
+        kind: Conn,
+        source: Source,
+        trusted: bool,
+        now: Instant,
+    ) -> Result<(), u64> {
         self.maybe_prune(now);
+        if trusted {
+            return Ok(());
+        }
         let Some(w) = self.conns.get(kind).window(source) else {
             return Ok(());
         };
@@ -657,20 +667,44 @@ mod tests {
         let (at, mut rl) = (clock(), Limiter::default());
         for (kind, limit) in [(Conn::TlsHandshake, 240), (Conn::WsUpgrade, 60)] {
             for _ in 0..limit {
-                assert_eq!(rl.check_conn(kind, v4(1), at(0)), Ok(()));
+                assert_eq!(rl.check_conn(kind, v4(1), false, at(0)), Ok(()));
             }
-            assert_eq!(rl.check_conn(kind, v4(1), at(15)), Err(45));
-            assert_eq!(rl.check_conn(kind, v4(2), at(15)), Ok(()));
+            assert_eq!(rl.check_conn(kind, v4(1), false, at(15)), Err(45));
+            assert_eq!(rl.check_conn(kind, v4(2), false, at(15)), Ok(()));
         }
-        assert_eq!(rl.check_conn(Conn::TlsHandshake, v4(1), at(60)), Ok(()));
+        assert_eq!(
+            rl.check_conn(Conn::TlsHandshake, v4(1), false, at(60)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_trusted_source_is_never_counted_for_handshakes_or_upgrades() {
+        let (at, mut rl) = (clock(), Limiter::default());
+        let kinds = [Conn::TlsHandshake, Conn::WsUpgrade, Conn::QuicHandshake];
+        for kind in kinds {
+            for i in 0..300 {
+                assert_eq!(rl.check_conn(kind, v4(1), true, at(i / 5)), Ok(()));
+            }
+        }
+        assert_eq!(rl.conns.len(), 0, "no key for the trusted source");
+        // The same address untrusted meets today's counts, untouched by the trusted ones.
+        for (kind, limit) in kinds.into_iter().zip([240, 60, 60]) {
+            for _ in 0..limit {
+                assert_eq!(rl.check_conn(kind, v4(1), false, at(59)), Ok(()));
+            }
+            assert_eq!(rl.check_conn(kind, v4(1), false, at(59)), Err(60));
+            assert_eq!(rl.check_conn(kind, v4(1), true, at(59)), Ok(()));
+        }
     }
 
     #[test]
     fn idle_keys_are_pruned() {
         let (at, mut rl) = (clock(), Limiter::default());
         fail(&mut rl, "alice", v4(1), at(0));
-        rl.check_conn(Conn::WsUpgrade, v4(1), at(0)).unwrap();
-        rl.check_conn(Conn::WsUpgrade, v4(2), at(61)).unwrap();
+        rl.check_conn(Conn::WsUpgrade, v4(1), false, at(0)).unwrap();
+        rl.check_conn(Conn::WsUpgrade, v4(2), false, at(61))
+            .unwrap();
         // A key with a failure since its last success stays 15 minutes.
         assert_eq!(rl.user_failures.len(), 1);
         assert_eq!(rl.source_attempts.len(), 0);
@@ -700,16 +734,16 @@ mod tests {
     /// Fills the IPv6 /64 tier at `now`, 64 /64s to a /48.
     fn fill_v6_64s(rl: &mut Limiter, now: Instant) {
         for n in 0..1024 {
-            rl.check_conn(TLS, v6_64th(n), now).unwrap();
+            rl.check_conn(TLS, v6_64th(n), false, now).unwrap();
         }
     }
 
     /// `src` gets exactly `n` handshakes at `now`.
     fn handshakes(rl: &mut Limiter, src: Source, n: usize, now: Instant) {
         for _ in 0..n {
-            assert_eq!(rl.check_conn(TLS, src, now), Ok(()));
+            assert_eq!(rl.check_conn(TLS, src, false, now), Ok(()));
         }
-        assert!(rl.check_conn(TLS, src, now).is_err());
+        assert!(rl.check_conn(TLS, src, false, now).is_err());
     }
 
     #[test]
@@ -725,10 +759,10 @@ mod tests {
         let (at, mut rl) = (clock(), Limiter::default());
         fill_v6_64s(&mut rl, at(0));
         for _ in 0..120 {
-            rl.check_conn(TLS, v6_in(1, 0), at(0)).unwrap();
+            rl.check_conn(TLS, v6_in(1, 0), false, at(0)).unwrap();
         }
         handshakes(&mut rl, v6_in(1, 1), 120, at(0));
-        assert!(rl.check_conn(TLS, v6_in(1, 0), at(0)).is_err());
+        assert!(rl.check_conn(TLS, v6_in(1, 0), false, at(0)).is_err());
     }
 
     #[test]
@@ -736,7 +770,7 @@ mod tests {
         let (at, mut rl) = (clock(), Limiter::default());
         fill_v6_64s(&mut rl, at(0));
         for n48 in 1..=256 {
-            rl.check_conn(TLS, v6_in(n48, 0), at(0)).unwrap();
+            rl.check_conn(TLS, v6_in(n48, 0), false, at(0)).unwrap();
         }
         // The attempts map too.
         for src in (0..1024).map(v6_64th).chain((1..=256).map(|n| v6_in(n, 0))) {
@@ -745,7 +779,7 @@ mod tests {
         }
         assert_eq!(rl.source_attempts.len(), 1280);
         for _ in 0..1000 {
-            assert_eq!(rl.check_conn(TLS, v6_in(999, 0), at(0)), Ok(()));
+            assert_eq!(rl.check_conn(TLS, v6_in(999, 0), false, at(0)), Ok(()));
             let t = ticket(rl.check_login("u", v6_in(999, 0), at(0)));
             rl.finish(t, Outcome::Success, at(0));
         }
@@ -756,7 +790,7 @@ mod tests {
         let (at, mut rl) = (clock(), Limiter::default());
         fill_v6_64s(&mut rl, at(0));
         for n48 in 1..=300 {
-            rl.check_conn(TLS, v6_in(n48, 0), at(0)).unwrap();
+            rl.check_conn(TLS, v6_in(n48, 0), false, at(0)).unwrap();
         }
         handshakes(&mut rl, v4(1), 240, at(0));
         handshakes(&mut rl, v4(2), 240, at(0));
@@ -768,7 +802,7 @@ mod tests {
         fill_v6_64s(&mut rl, at(0));
         handshakes(&mut rl, v6_in(1, 0), 240, at(30));
         // The prune drops the 1024 /64s; the /48's window still holds 240 from 30 s.
-        assert_eq!(rl.check_conn(TLS, v6_in(1, 0), at(61)), Err(29));
+        assert_eq!(rl.check_conn(TLS, v6_in(1, 0), false, at(61)), Err(29));
         assert_eq!(rl.conns.len(), 1);
     }
 
@@ -779,7 +813,7 @@ mod tests {
             let six = v6_in((i >> 8) as u16, (i & 0xff) as u16);
             for src in [v4_nth(i), six] {
                 for kind in [Conn::TlsHandshake, Conn::WsUpgrade] {
-                    let _ = rl.check_conn(kind, src, at(0));
+                    let _ = rl.check_conn(kind, src, false, at(0));
                 }
                 if let Login::Proceed(t) = rl.check_login("u", src, at(0)) {
                     rl.finish(t, Outcome::Success, at(0));
@@ -804,11 +838,11 @@ mod tests {
     fn quic_handshakes_are_60_a_minute() {
         let (at, mut rl) = (clock(), Limiter::default());
         for _ in 0..60 {
-            assert_eq!(rl.check_conn(QUIC, v4(1), at(0)), Ok(()));
+            assert_eq!(rl.check_conn(QUIC, v4(1), false, at(0)), Ok(()));
         }
-        assert_eq!(rl.check_conn(QUIC, v4(1), at(15)), Err(45));
-        assert_eq!(rl.check_conn(QUIC, v4(1), at(59)), Err(1));
-        assert_eq!(rl.check_conn(QUIC, v4(1), at(60)), Ok(()));
+        assert_eq!(rl.check_conn(QUIC, v4(1), false, at(15)), Err(45));
+        assert_eq!(rl.check_conn(QUIC, v4(1), false, at(59)), Err(1));
+        assert_eq!(rl.check_conn(QUIC, v4(1), false, at(60)), Ok(()));
     }
 
     #[test]
@@ -816,23 +850,23 @@ mod tests {
         let (at, mut rl) = (clock(), Limiter::default());
         for (kind, n) in [(TLS, 240), (Conn::WsUpgrade, 60)] {
             for _ in 0..n {
-                assert_eq!(rl.check_conn(kind, v4(1), at(0)), Ok(()));
+                assert_eq!(rl.check_conn(kind, v4(1), false, at(0)), Ok(()));
             }
         }
         for _ in 0..60 {
-            assert_eq!(rl.check_conn(QUIC, v4(1), at(0)), Ok(()));
+            assert_eq!(rl.check_conn(QUIC, v4(1), false, at(0)), Ok(()));
         }
-        assert!(rl.check_conn(QUIC, v4(1), at(0)).is_err());
+        assert!(rl.check_conn(QUIC, v4(1), false, at(0)).is_err());
 
         // The reverse: 60 QUIC handshakes leave the TLS and upgrade counts whole.
         for _ in 0..60 {
-            assert_eq!(rl.check_conn(QUIC, v4(2), at(0)), Ok(()));
+            assert_eq!(rl.check_conn(QUIC, v4(2), false, at(0)), Ok(()));
         }
         handshakes(&mut rl, v4(2), 240, at(0));
         for _ in 0..60 {
-            assert_eq!(rl.check_conn(Conn::WsUpgrade, v4(2), at(0)), Ok(()));
+            assert_eq!(rl.check_conn(Conn::WsUpgrade, v4(2), false, at(0)), Ok(()));
         }
-        assert!(rl.check_conn(Conn::WsUpgrade, v4(2), at(0)).is_err());
+        assert!(rl.check_conn(Conn::WsUpgrade, v4(2), false, at(0)).is_err());
     }
 
     #[test]
@@ -841,7 +875,7 @@ mod tests {
         for i in 0..100_000u32 {
             let six = v6_in((i >> 8) as u16, (i & 0xff) as u16);
             for src in [v4_nth(i), six] {
-                let _ = rl.check_conn(QUIC, src, at(0));
+                let _ = rl.check_conn(QUIC, src, false, at(0));
             }
         }
         // Every tier fills, none holds more than its cap, and the other maps hold nothing.
@@ -852,9 +886,9 @@ mod tests {
         rl.maybe_prune(at(60));
         assert_eq!(rl.conns.len(), 0);
         for _ in 0..60 {
-            assert_eq!(rl.check_conn(QUIC, v4(1), at(60)), Ok(()));
+            assert_eq!(rl.check_conn(QUIC, v4(1), false, at(60)), Ok(()));
         }
-        assert!(rl.check_conn(QUIC, v4(1), at(60)).is_err());
+        assert!(rl.check_conn(QUIC, v4(1), false, at(60)).is_err());
     }
 
     /// The /24 or /48 counts of finer keys `kind`'s map holds, IPv4's then IPv6's.
@@ -871,7 +905,7 @@ mod tests {
             handshakes(&mut rl, v6_in(1, n), 240, at(0));
         }
         for _ in 0..120 {
-            rl.check_conn(TLS, v6_in(1, 64), at(0)).unwrap();
+            rl.check_conn(TLS, v6_in(1, 64), false, at(0)).unwrap();
         }
         handshakes(&mut rl, v6_in(1, 65), 120, at(0));
         // A /64 of another /48 still gets its own key.
@@ -885,7 +919,7 @@ mod tests {
         assert_eq!(rl.conns.get(TLS).held[Key::V6([0; 8]).tier()], 1024);
         assert_eq!(net_counts(&mut rl, TLS), (0, 16));
         for _ in 0..120 {
-            rl.check_conn(TLS, v6_in(1, 0), at(0)).unwrap();
+            rl.check_conn(TLS, v6_in(1, 0), false, at(0)).unwrap();
         }
         handshakes(&mut rl, v6_in(1, 1), 120, at(0));
     }
@@ -897,7 +931,7 @@ mod tests {
             handshakes(&mut rl, v4_nth(n), 240, at(0));
         }
         for _ in 0..120 {
-            rl.check_conn(TLS, v4_nth(64), at(0)).unwrap();
+            rl.check_conn(TLS, v4_nth(64), false, at(0)).unwrap();
         }
         handshakes(&mut rl, v4_nth(65), 120, at(0));
         // An address of another /24 still gets its own key.
@@ -908,10 +942,10 @@ mod tests {
     fn a_slash_64_held_before_its_slash_48_reached_64_keeps_its_key() {
         let (at, mut rl) = (clock(), Limiter::default());
         for _ in 0..120 {
-            rl.check_conn(TLS, v6_in(1, 0), at(0)).unwrap();
+            rl.check_conn(TLS, v6_in(1, 0), false, at(0)).unwrap();
         }
         for n in 1..=64 {
-            rl.check_conn(TLS, v6_in(1, n), at(0)).unwrap();
+            rl.check_conn(TLS, v6_in(1, n), false, at(0)).unwrap();
         }
         // /64 64 counts under the /48's key; /64 0 still under its own.
         handshakes(&mut rl, v6_in(1, 0), 120, at(0));
@@ -922,7 +956,7 @@ mod tests {
     fn after_the_prune_frees_a_slash_48s_keys_its_next_slash_64_gets_its_own() {
         let (at, mut rl) = (clock(), Limiter::default());
         for n in 0..=64 {
-            rl.check_conn(TLS, v6_in(1, n), at(0)).unwrap();
+            rl.check_conn(TLS, v6_in(1, n), false, at(0)).unwrap();
         }
         // The prune at 61 s drops the 64 /64s and the /48's key.
         handshakes(&mut rl, v6_in(1, 65), 240, at(61));
@@ -933,9 +967,9 @@ mod tests {
     fn with_one_source_per_network_the_counts_reach_1024_per_family_and_the_prune_empties_them() {
         let (at, mut rl) = (clock(), Limiter::default());
         for n in 0..2000u16 {
-            rl.check_conn(TLS, v4_nth(u32::from(n) << 8), at(0))
+            rl.check_conn(TLS, v4_nth(u32::from(n) << 8), false, at(0))
                 .unwrap();
-            rl.check_conn(TLS, v6_in(n, 0), at(0)).unwrap();
+            rl.check_conn(TLS, v6_in(n, 0), false, at(0)).unwrap();
         }
         assert_eq!(net_counts(&mut rl, TLS), (1024, 1024));
         rl.maybe_prune(at(60));
@@ -1031,7 +1065,7 @@ mod tests {
         let (at, mut rl) = (clock(), Limiter::default());
         let t = ticket(rl.check_login("alice", v4(0), at(0)));
         // The prune at 61 s keeps alice's key, empty but held by the attempt.
-        rl.check_conn(TLS, v4(9), at(61)).unwrap();
+        rl.check_conn(TLS, v4(9), false, at(61)).unwrap();
         assert!(own_key(&rl, "alice"));
         rl.finish(t, Outcome::Failure, at(61));
         for i in 1..5 {
