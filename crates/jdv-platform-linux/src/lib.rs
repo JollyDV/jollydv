@@ -5,6 +5,8 @@
 // unsafe is allowed in this crate (CONTRIBUTING.md); every unsafe block needs a // SAFETY: comment.
 
 #[cfg(unix)]
+pub mod accounts;
+#[cfg(unix)]
 pub mod logind;
 #[cfg(unix)]
 pub mod pam;
