@@ -87,6 +87,7 @@ const HELP: &str = "usage: jdvd [flags]
   --max-bitrate-bps N     encoder bitrate ceiling (default: 10000000)
   --max-fps N             frame rate ceiling (default: 30)
   --idle-timeout SECS     end a session left unattended this long (default: off)
+  --listen ADDR:PORT      an address and port to serve on; may be given more than once (default: loopback, port 8443)
   --tls-cert PATH         PEM certificate, with --tls-key (default: self-signed)
   --tls-key PATH          PEM private key, with --tls-cert
   --openh264-path PATH    libopenh264 (default: /usr/lib/jdv/libopenh264.so)
@@ -152,11 +153,11 @@ const WINDOWS_OPENH264_DEFAULT: &str = "(default: openh264.dll next to jdvd)";
 
 /// The flags that take a value.
 #[rustfmt::skip]
-const VALUE_FLAGS: [&str; 17] = [
+const VALUE_FLAGS: [&str; 18] = [
     "--agent-path", "--xkb-layout", "--max-bitrate-bps", "--max-fps", "--idle-timeout",
     "--tls-cert", "--tls-key", "--openh264-path", "--web-dir", "--source-url",
     "--session-worker-path", "--file-transfer", "--file-quota-transfers", "--file-quota-gib",
-    "--webtransport", "--audio", "--clipboard",
+    "--webtransport", "--audio", "--clipboard", "--listen",
 ];
 
 /// The largest value of a quota flag, or `None` for any other flag.
@@ -257,6 +258,18 @@ fn agent_refusal(path: &std::path::Path) -> Option<String> {
         at = next;
     }
     None
+}
+
+/// A `--listen` value: a socket address, IPv4 as `ADDR:PORT` or IPv6 as `[ADDR]:PORT`, on a port other than 0
+/// (`--webtransport on` binds UDP on the same number); anything else is an error naming the flag and the value.
+fn listen_addr(v: &str) -> Result<std::net::SocketAddr, String> {
+    let addr: std::net::SocketAddr = v.parse().map_err(|_| {
+        format!("--listen: {v:?} is not an address and a port, such as 127.0.0.1:8443 or [::]:8443")
+    })?;
+    match addr.port() {
+        0 => Err(format!("--listen: {v:?}: the port can't be 0")),
+        _ => Ok(addr),
+    }
 }
 
 /// A `--source-url` is `https://`, at most 2,048 bytes, printable ASCII without a space.
@@ -626,6 +639,18 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
             "--max-fps" => cfg.lifecycle.max_fps = num()?,
             "--idle-timeout" => {
                 cfg.lifecycle.idle_timeout = Some(std::time::Duration::from_secs(num()?))
+            }
+            "--listen" => {
+                // The first one replaces the default; each later one adds to it.
+                if !std::mem::replace(&mut cfg.listen_given, true) {
+                    cfg.listen.clear();
+                }
+                let addr = listen_addr(&v)?;
+                // A second socket on the address could only fail to bind.
+                if cfg.listen.contains(&addr) {
+                    return Err(format!("{f}: {v:?} is given twice"));
+                }
+                cfg.listen.push(addr);
             }
             "--tls-cert" => cert = Some(PathBuf::from(&v)),
             "--tls-key" => key = Some(PathBuf::from(&v)),
@@ -1385,6 +1410,75 @@ mod tests {
         );
         assert_eq!(c.tls_cert, Some(("c".into(), "k".into())));
         assert_eq!((c.openh264_path, c.web_dir), ("/o".into(), "/w".into()));
+    }
+
+    /// With no `--listen`: the IPv4 and the IPv6 loopback address on port 8443, marked as the default.
+    #[test]
+    fn listen_defaults_to_the_two_loopback_addresses() {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+        let c = p(&[]).unwrap().unwrap().cfg;
+        let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, 8443));
+        assert_eq!(c.listen, [v4, (Ipv6Addr::LOCALHOST, 8443).into()]);
+        assert!(!c.listen_given);
+    }
+
+    /// Each `--listen` adds its address, in the order given; an IPv6 address is in brackets.
+    #[test]
+    fn listen_flags_give_their_addresses_in_order() {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+        let v6 = SocketAddr::from((Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 443));
+        let v4 = SocketAddr::from((Ipv4Addr::new(192, 0, 2, 7), 8443));
+        assert!(v6.to_string().starts_with('['), "{v6}");
+        let (a, b) = (v6.to_string(), v4.to_string());
+        let c = p(&["--listen", &a, "--listen", &b]).unwrap().unwrap().cfg;
+        assert_eq!(c.listen, [v6, v4]);
+        assert!(c.listen_given);
+    }
+
+    /// A `--listen` value with no port, a name, an unbracketed IPv6 address or nothing at all is an error
+    /// that names the flag and the value.
+    #[test]
+    fn a_listen_value_that_is_not_an_address_and_port_is_refused() {
+        let bare_v6 = format!("{}:8443", std::net::Ipv6Addr::LOCALHOST);
+        for bad in ["127.0.0.1", "localhost:8443", "", ":8443", &bare_v6] {
+            let e = p(&["--listen", bad]).err();
+            let e = e.unwrap_or_else(|| panic!("{bad:?} accepted"));
+            assert!(e.starts_with("--listen: "), "{e}");
+            assert!(e.contains(&format!("{bad:?}")), "{e}");
+        }
+        let e = p(&["--listen"]).err().expect("accepted");
+        assert_eq!(e, "--listen needs a value");
+    }
+
+    /// The same `--listen` address twice is refused, naming the value: its second bind could only fail. The
+    /// wildcard address of one family is not a repeat of the other's.
+    #[test]
+    fn a_repeated_listen_address_is_refused() {
+        let twice = ["127.0.0.1:8443", "0.0.0.0:8443", "127.0.0.1:8443"];
+        let args = twice.map(|a| ["--listen", a]).concat();
+        let e = p(&args).err().expect("accepted");
+        assert_eq!(e, "--listen: \"127.0.0.1:8443\" is given twice");
+        let any6 = format!("[{}]:8443", std::net::Ipv6Addr::UNSPECIFIED);
+        let both = p(&["--listen", "0.0.0.0:8443", "--listen", &any6]);
+        assert_eq!(both.unwrap().unwrap().cfg.listen.len(), 2);
+    }
+
+    /// Port 0 is refused, naming the value: the UDP socket of `--webtransport on` shares the port's number.
+    #[test]
+    fn listen_port_0_is_refused() {
+        let v6 = format!("[{}]:0", std::net::Ipv6Addr::LOCALHOST);
+        for bad in ["127.0.0.1:0", &v6] {
+            let e = p(&["--listen", bad]).err();
+            let e = e.unwrap_or_else(|| panic!("{bad:?} accepted"));
+            assert_eq!(e, format!("--listen: {bad:?}: the port can't be 0"));
+        }
+    }
+
+    #[test]
+    fn help_lists_listen() {
+        let line = "\n  --listen ADDR:PORT      an address and port to serve on; may be given more than once \
+            (default: loopback, port 8443)\n";
+        assert!(help().contains(line), "{}", help());
     }
 
     #[test]

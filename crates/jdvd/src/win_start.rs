@@ -109,7 +109,7 @@ mod tests {
         let tls = crate::data_dirs(&datadir::Win32, Some(data.to_str().expect("UTF-8")));
         assert_eq!(tls, Ok(tree.tls()));
         server::Config {
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            listen: vec![SocketAddr::from(([127, 0, 0, 1], 0))],
             tls_cert: pair(tree),
             tls_dir: tree.tls(),
             web_dir: tree.web(),

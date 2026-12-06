@@ -30,6 +30,7 @@ jdv-proto = { version = "0.2.0-beta.3", path = "../jdv-proto" }
 jdv-transport = { path = "../jdv-transport", features = ["webtransport"] } # jdvd only: the agent never holds the network or TLS (ADR-001 §2)
 rcgen = "0.14"
 sha2 = "0.10"
+socket2 = "0.6.5" # a listener's socket, made before its bind
 subtle = "2"
 time = "0.3" # the pinned certificate's validity
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "sync", "time", "process", "signal"] }
@@ -44,7 +45,6 @@ jdv-platform-linux = { path = "../jdv-platform-linux" } # PAM for /login
 rustix = { version = "1", default-features = false, features = ["std", "process", "time", "event"] }
 
 [target.'cfg(windows)'.dependencies]
-socket2 = "0.6.5" # the listener's socket, made before its bind
 jdv-platform-win-setup = { path = "../jdv-platform-win-setup" } # the installer's service name, for the SAS marker
 
 [dev-dependencies]

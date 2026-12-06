@@ -50,7 +50,10 @@ use wtransport::{Endpoint, Identity, endpoint::endpoint_side};
 
 /// What main.rs fills from the flags.
 pub struct Config {
-    pub listen: SocketAddr,
+    /// `--listen`: the addresses to serve on, in the order given.
+    pub listen: Vec<SocketAddr>,
+    /// Whether the operator gave `--listen`; false for the default, [`default_listen`].
+    pub listen_given: bool,
     /// Operator certificate and key (PEM); `None` for the self-signed pair in `tls_dir`.
     pub tls_cert: Option<(PathBuf, PathBuf)>,
     pub tls_dir: PathBuf,
@@ -80,7 +83,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            listen: SocketAddr::from(([0, 0, 0, 0], 8443)),
+            listen: default_listen().into(),
+            listen_given: false,
             tls_cert: None,
             tls_dir: PathBuf::from(tls::DEFAULT_TLS_DIR),
             openh264_path: PathBuf::from("/usr/lib/jdv/libopenh264.so"),
@@ -106,6 +110,15 @@ impl Default for Config {
             webtransport: false,
         }
     }
+}
+
+/// The port jdvd serves on unless `--listen` names another.
+const DEFAULT_PORT: u16 = 8443;
+
+/// Where jdvd listens with no `--listen`: the IPv4 and the IPv6 loopback address, port 8443.
+fn default_listen() -> [SocketAddr; 2] {
+    let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, DEFAULT_PORT));
+    [([127, 0, 0, 1], DEFAULT_PORT).into(), v6]
 }
 
 /// A start refused for a reason a restart can't mend, already logged: jdvd exits with status 2,
@@ -418,7 +431,67 @@ fn h264_notice(cap: &Capability) -> Option<&'static str> {
         .then_some("H.264 is on: OpenH264 Video Codec provided by Cisco Systems, Inc.")
 }
 
-/// Binds `cfg.listen` and serves until an error, SIGTERM or SIGINT. On a signal it stops
+/// Binds every address of `listen` with `bind`, before any is accepted on, and names each at info; when all
+/// are loopback, one more line says how to accept remote connections. A failed bind is an error naming its
+/// address, and the listeners bound before it are dropped: nothing stays bound. Only with no `--listen`
+/// (`given` false), an IPv6 address that won't bind is a warning and the IPv4 one serves alone: a host with no
+/// IPv6.
+async fn bind_all(
+    listen: &[SocketAddr],
+    given: bool,
+    mut bind: impl AsyncFnMut(SocketAddr) -> io::Result<TcpListener>,
+) -> io::Result<Vec<TcpListener>> {
+    let mut bound = Vec::new();
+    for &addr in listen {
+        match bind(addr).await {
+            Ok(listener) => bound.push((listener.local_addr()?, listener)),
+            Err(e) if !given && addr.is_ipv6() => {
+                log::warn!(target: "jdv::net", "cannot listen on {addr}: {e}; serving without it");
+            }
+            Err(e) => {
+                let named = format!("cannot listen on {addr}: {e}");
+                return Err(io::Error::new(e.kind(), named));
+            }
+        }
+    }
+    if bound.is_empty() {
+        let none = "no listen address";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, none));
+    }
+    for (addr, _) in &bound {
+        log::info!(target: "jdv::net", "listening on tcp {addr}");
+    }
+    if bound.iter().all(|(addr, _)| addr.ip().is_loopback()) {
+        log::info!(
+            target: "jdv::net",
+            "every listen address is loopback: --listen ADDR:PORT accepts remote connections"
+        );
+    }
+    Ok(bound.into_iter().map(|(_, listener)| listener).collect())
+}
+
+/// The backlog tokio's own `TcpListener::bind` listens with, which is the standard library's.
+#[cfg(unix)]
+const TOKIO_BACKLOG: u32 = 128;
+
+/// A listener on `addr` as tokio's own `bind` makes one (address reuse, its backlog of 128), except that an IPv6
+/// one takes IPv6 only, whatever the host's `bindv6only`. So the IPv4 and the IPv6 wildcard address bind on one
+/// port, as they do on Windows, and no IPv4 client arrives at an IPv6 listener as a mapped address.
+#[cfg(unix)]
+async fn bind_tcp(addr: SocketAddr) -> io::Result<TcpListener> {
+    let socket = match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+    };
+    if addr.is_ipv6() {
+        socket2::SockRef::from(&socket).set_only_v6(true)?;
+    }
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    socket.listen(TOKIO_BACKLOG)
+}
+
+/// Binds `cfg.listen` ([`bind_all`]) and serves until an error, SIGTERM or SIGINT. On a signal it stops
 /// accepting, ends every session (`Registry::shutdown_all`) and returns `Ok`.
 #[cfg(unix)]
 pub async fn run<P: Platform>(cfg: Config, platform: P) -> io::Result<()> {
@@ -433,10 +506,10 @@ pub async fn run<P: Platform>(cfg: Config, platform: P) -> io::Result<()> {
             _ = int.recv() => {}
         }
     };
-    let listener = TcpListener::bind(cfg.listen).await?;
+    let listeners = bind_all(&cfg.listen, cfg.listen_given, bind_tcp).await?;
     let control = control::bind(&control::socket_path(), 0)?;
     serve_with(
-        listener,
+        listeners,
         Some(control),
         cfg,
         platform,
@@ -473,26 +546,28 @@ pub async fn run_until<P: Platform>(
     bind_then_serve(cfg, platform, stop, service, retrying, bound).await
 }
 
-/// Binds `cfg.listen` exclusively, a bind refused as in use retried on `retry`, then serves
-/// until `stop`. A stop during the retry ends it.
+/// Binds `cfg.listen` ([`bind_all`]), each address exclusively and a bind refused as in use retried on `retry`,
+/// then serves until `stop`. A stop during the retry ends it.
 #[cfg(windows)]
 async fn bind_then_serve<P: Platform>(
     cfg: Config,
     platform: P,
     stop: impl Future<Output = ()>,
     retry: crate::win_platform::Retry,
-    retrying: impl FnMut(),
+    mut retrying: impl FnMut(),
     bound: impl FnOnce(),
 ) -> io::Result<()> {
     use crate::win_platform::{bind_exclusive, bind_retrying};
-    let addr = cfg.listen;
-    let bind = || bind_exclusive(addr).and_then(TcpListener::from_std);
+    let bind = async |addr| {
+        let bind = || bind_exclusive(addr).and_then(TcpListener::from_std);
+        bind_retrying(addr, bind, retry.clone(), tokio::time::sleep, &mut retrying).await
+    };
     tokio::pin!(stop);
-    let listener = tokio::select! {
-        listener = bind_retrying(addr, bind, retry, tokio::time::sleep, retrying) => listener?,
+    let listeners = tokio::select! {
+        listeners = bind_all(&cfg.listen, cfg.listen_given, bind) => listeners?,
         () = &mut stop => return Ok(()),
     };
-    serve_with(listener, None, cfg, platform, Pam::system(), stop, bound).await
+    serve_with(listeners, None, cfg, platform, Pam::system(), stop, bound).await
 }
 
 /// The CLI socket's listener: none on Windows yet, so `None` is the only value there.
@@ -511,7 +586,7 @@ pub async fn serve<P: Platform>(
     pam: Pam,
 ) -> io::Result<()> {
     serve_with(
-        listener,
+        vec![listener],
         None,
         cfg,
         platform,
@@ -523,7 +598,7 @@ pub async fn serve<P: Platform>(
 }
 
 async fn serve_with<P: Platform>(
-    listener: TcpListener,
+    listeners: Vec<TcpListener>,
     control: Option<ControlListener>,
     cfg: Config,
     platform: P,
@@ -549,7 +624,8 @@ async fn serve_with<P: Platform>(
     let acceptor = TlsAcceptor::from(tls);
     // Off binds no UDP socket; on binds it before anything is accepted.
     let (wt, rotation) = if cfg.webtransport {
-        let (endpoint, rotation) = wt_endpoint(listener.local_addr()?, operator).await?;
+        // On the first listen address only, for now.
+        let (endpoint, rotation) = wt_endpoint(listeners[0].local_addr()?, operator).await?;
         (Some(endpoint), rotation)
     } else {
         (None, None)
@@ -613,7 +689,15 @@ async fn serve_with<P: Platform>(
     });
     // Running means serving: the bundle is loaded and the TLS configuration made.
     ready();
-    accept_tcp(listener, sh.clone(), acceptor, stop).await;
+    // One accept loop per listen address, all on the one limiter and the one admission table. None ends by
+    // itself: at the stop they are dropped, and their listeners with them.
+    let loops = listeners
+        .into_iter()
+        .map(|l| accept_tcp(l, sh.clone(), acceptor.clone()));
+    tokio::select! {
+        _ = futures_util::future::join_all(loops) => {}
+        () = stop => {}
+    }
     drop(wt_stop);
     if let Some(l) = wt_loop {
         let _ = l.await; // its endpoint, and so the UDP socket, is dropped with it
@@ -623,17 +707,12 @@ async fn serve_with<P: Platform>(
     Ok(())
 }
 
-/// The TCP accept loop, until `stop`. Its timer writes the refusals' minute line for both loops.
-async fn accept_tcp<P: Platform>(
-    listener: TcpListener,
-    sh: Arc<Shared<P>>,
-    acceptor: TlsAcceptor,
-    stop: impl Future<Output = ()>,
-) {
+/// One listen address's TCP accept loop, which never ends: the caller drops it at the stop. Its timer writes
+/// the refusals' minute line for every loop, the QUIC one's included.
+async fn accept_tcp<P: Platform>(listener: TcpListener, sh: Arc<Shared<P>>, acceptor: TlsAcceptor) {
     // One warning per process for options the kernel refuses.
     let warned = AtomicBool::new(false);
     let refusals = &sh.refusals;
-    tokio::pin!(stop);
     loop {
         let due = lock(refusals).due();
         // With none pending it looks again within the minute: the QUIC loop may add the first
@@ -641,7 +720,6 @@ async fn accept_tcp<P: Platform>(
         let wake = due.unwrap_or_else(|| Instant::now() + REFUSALS_EVERY);
         let accepted = tokio::select! {
             a = listener.accept() => a,
-            () = &mut stop => break,
             () = tokio::time::sleep_until(wake) => {
                 if due.is_some() {
                     lock(refusals).write();
@@ -1148,7 +1226,7 @@ pub(crate) mod tests {
             put(&p, body);
         }
         Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
+            listen: vec!["127.0.0.1:0".parse().unwrap()],
             tls_dir: dir.join("tls"),
             openh264_path: dir.join("none"),
             web_dir: web,
@@ -1189,7 +1267,7 @@ pub(crate) mod tests {
         let listener = if cfg.webtransport {
             tcp_and_udp().await.0 // the UDP socket is dropped here, for serve to bind
         } else {
-            TcpListener::bind(cfg.listen).await.unwrap()
+            TcpListener::bind(cfg.listen[0]).await.unwrap()
         };
         let addr = listener.local_addr().unwrap();
         tokio::spawn(serve(
@@ -1719,7 +1797,7 @@ pub(crate) mod tests {
             web_uid: me().wrapping_add(1),
             ..cfg
         };
-        let listener = TcpListener::bind(cfg.listen).await.unwrap();
+        let listener = TcpListener::bind(cfg.listen[0]).await.unwrap();
         let pam = Pam::new(Arc::new(TestPam));
         let refused = serve(listener, cfg, Unsupported, pam);
         let e = tokio::time::timeout(Duration::from_secs(5), refused)
@@ -1745,10 +1823,10 @@ pub(crate) mod tests {
             ..config(&dir, &[])
         };
         let called = AtomicBool::new(false);
-        let listener = TcpListener::bind(cfg.listen).await.unwrap();
+        let listener = TcpListener::bind(cfg.listen[0]).await.unwrap();
         let pam = Pam::new(Arc::new(TestPam));
         let e = serve_with(
-            listener,
+            vec![listener],
             None,
             refused,
             Unsupported,
@@ -1763,18 +1841,160 @@ pub(crate) mod tests {
         );
         let (go, stop) = oneshot::channel::<()>();
         let go = std::cell::Cell::new(Some(go));
-        let listener = TcpListener::bind(cfg.listen).await.unwrap();
+        let listener = TcpListener::bind(cfg.listen[0]).await.unwrap();
         let pam = Pam::new(Arc::new(TestPam));
         let ready = || {
             called.store(true, Ordering::Relaxed);
             drop(go.take());
         };
         let stop = async { drop(stop.await) };
-        let served = serve_with(listener, None, cfg, Unsupported, pam, stop, ready);
+        let served = serve_with(vec![listener], None, cfg, Unsupported, pam, stop, ready);
         let served = tokio::time::timeout(Duration::from_secs(5), served).await;
         served.expect("stopped at once").expect("served");
         assert!(called.load(Ordering::Relaxed), "ready after the load");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every listen address is served: two addresses both answer `/`, and the stop closes both.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_listen_addresses_both_answer() {
+        let dir = std::env::temp_dir().join(format!("jdvd-server-two-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = config(&dir, &[]);
+        tls::server_config(None, &cfg.tls_dir).unwrap(); // makes the pair the test trusts
+        let client = trusting(&cfg.tls_dir.join("cert.pem"));
+        let lo: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let listeners = bind_all(&[lo, lo], true, TcpListener::bind).await.unwrap();
+        let addrs: Vec<_> = listeners.iter().map(|l| l.local_addr().unwrap()).collect();
+        assert_eq!(addrs.len(), 2);
+        let (go, stop) = oneshot::channel::<()>();
+        let stop = async { drop(stop.await) };
+        let pam = Pam::new(Arc::new(TestPam));
+        let served = serve_with(listeners, None, cfg, Unsupported, pam, stop, || {});
+        let served = tokio::spawn(served);
+        for &addr in &addrs {
+            let (client, dir) = (client.clone(), dir.clone());
+            let res = send(&Fx { addr, client, dir }, "GET /", "", "").await;
+            assert!(res.starts_with("http/1.1 200"), "{addr}: {res}");
+        }
+        drop(go);
+        served.await.unwrap().unwrap();
+        for addr in addrs {
+            let e = TcpStream::connect(addr).await.unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused, "{addr}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The IPv4 and the IPv6 wildcard address bind on one port, as `--listen` may name them, and both answer: an
+    /// IPv6 listener takes IPv6 only, whatever the host's setting.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn both_wildcard_addresses_bind_on_one_port() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        // A host with no IPv6 has nothing to bind here.
+        if std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("jdvd-server-any-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = config(&dir, &[]);
+        tls::server_config(None, &cfg.tls_dir).unwrap(); // makes the pair the test trusts
+        let client = trusting(&cfg.tls_dir.join("cert.pem"));
+        let v4 = bind_tcp((Ipv4Addr::UNSPECIFIED, 0).into()).await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let v6 = [(Ipv6Addr::UNSPECIFIED, port).into()];
+        let mut listeners = bind_all(&v6, true, bind_tcp).await.unwrap();
+        listeners.push(v4);
+        let (pam, stop) = (Pam::new(Arc::new(TestPam)), std::future::pending());
+        tokio::spawn(serve_with(
+            listeners,
+            None,
+            cfg,
+            Unsupported,
+            pam,
+            stop,
+            || {},
+        ));
+        for ip in [
+            IpAddr::from(Ipv4Addr::LOCALHOST),
+            Ipv6Addr::LOCALHOST.into(),
+        ] {
+            let (addr, client, dir) = ((ip, port).into(), client.clone(), dir.clone());
+            let res = send(&Fx { addr, client, dir }, "GET /", "", "").await;
+            assert!(res.starts_with("http/1.1 200"), "{ip}: {res}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An address already in use fails the start with that address in the error, and the address bound before
+    /// it is not left listening.
+    #[tokio::test]
+    async fn an_address_in_use_fails_the_start_and_nothing_stays_bound() {
+        let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let taken = taken.local_addr().unwrap();
+        let free: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let seen = Mutex::new(Vec::new());
+        let bind = async |a| {
+            let l = TcpListener::bind(a).await?;
+            lock(&seen).push(l.local_addr()?);
+            Ok(l)
+        };
+        let e = bind_all(&[free, taken], true, bind).await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AddrInUse);
+        let named = format!("cannot listen on {taken}: ");
+        assert!(e.to_string().starts_with(&named), "{e}");
+        let first = lock(&seen)[0];
+        let e = TcpStream::connect(first).await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused);
+    }
+
+    /// With no `--listen`, an IPv6 loopback address that won't bind is a warning and the IPv4 one serves alone;
+    /// the same failure of an address the operator gave is fatal and names it.
+    #[tokio::test]
+    async fn the_defaults_ipv6_failure_is_not_fatal() {
+        let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0));
+        let listen = ["127.0.0.1:0".parse().unwrap(), v6];
+        let absent = || io::Error::from(io::ErrorKind::AddrNotAvailable);
+        let no_v6 = async |a: SocketAddr| match a.is_ipv6() {
+            true => Err(absent()),
+            false => TcpListener::bind(a).await,
+        };
+        crate::log::capture::start();
+        let bound = bind_all(&listen, false, &no_v6).await.unwrap();
+        assert_eq!(bound.len(), 1);
+        let warning = format!(
+            "WARN jdv::net: cannot listen on {v6}: {}; serving without it",
+            absent()
+        );
+        assert_eq!(crate::log::capture::take()[0], warning);
+        let e = bind_all(&listen, true, &no_v6).await.unwrap_err();
+        assert!(e.to_string().contains(&v6.to_string()), "{e}");
+    }
+
+    /// The start names each address it listens on, and says how to accept remote connections when every one is
+    /// loopback.
+    #[tokio::test]
+    async fn the_start_logs_each_address_and_says_when_all_are_loopback() {
+        let lo: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let line = |l: &TcpListener| {
+            let addr = l.local_addr().unwrap();
+            format!("INFO jdv::net: listening on tcp {addr}")
+        };
+        crate::log::capture::start();
+        let bound = bind_all(&[lo, lo], true, TcpListener::bind).await.unwrap();
+        let mut want: Vec<String> = bound.iter().map(line).collect();
+        assert_eq!(want.len(), 2);
+        want.push(
+            "INFO jdv::net: every listen address is loopback: --listen ADDR:PORT accepts remote connections"
+                .to_owned(),
+        );
+        assert_eq!(crate::log::capture::take(), want);
+        let any: SocketAddr = "0.0.0.0:0".parse().unwrap();
+        let bound = bind_all(&[lo, any], true, TcpListener::bind).await.unwrap();
+        let want: Vec<String> = bound.iter().map(line).collect();
+        assert_eq!(crate::log::capture::take(), want);
     }
 
     /// A server with the operator's pair, `--webtransport` `on` or off.
@@ -2278,8 +2498,7 @@ pub(crate) mod tests {
         let acceptor = TlsAcceptor::from(tls::test_config(&dir.join("tls")));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let stop = std::future::pending();
-        tokio::spawn(accept_tcp(listener, sh.clone(), acceptor, stop));
+        tokio::spawn(accept_tcp(listener, sh.clone(), acceptor));
         (sh, addr)
     }
 

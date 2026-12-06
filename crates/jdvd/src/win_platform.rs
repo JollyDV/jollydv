@@ -32,7 +32,7 @@ use crate::sessions::{End, Exited};
 
 /// A refused bind's back-off: the supervisor's schedule, 100 ms doubling to 60 s. A draft until the hosted
 /// runner has measured a restart with a client connected.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Retry {
     next: Duration,
     waited: Duration,
