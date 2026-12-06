@@ -705,6 +705,8 @@ async fn serve_with<P: Platform>(
             account_of: cfg.account_of,
             #[cfg(unix)]
             allowed: crate::login::allow_list(cfg.allow_groups),
+            #[cfg(unix)]
+            budget: crate::login_budget::Buckets::new()?,
         },
         limits,
         kills: Mutex::default(),
@@ -854,6 +856,8 @@ impl Shared<Unsupported> {
                 account_of: crate::login::account_of,
                 #[cfg(unix)]
                 allowed: crate::login::allow_list(None),
+                #[cfg(unix)]
+                budget: crate::login_budget::Buckets::new().expect("the budget's key"),
             },
             limits: Arc::default(),
             kills: Mutex::default(),
@@ -3301,6 +3305,8 @@ pub(crate) mod tests {
                 account_of: crate::login::account_of,
                 #[cfg(unix)]
                 allowed: crate::login::allow_list(None),
+                #[cfg(unix)]
+                budget: crate::login_budget::Buckets::new().expect("the budget's key"),
             },
             limits: Arc::default(),
             kills: Mutex::default(),

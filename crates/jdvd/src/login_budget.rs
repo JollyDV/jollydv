@@ -15,8 +15,8 @@
 //! A [`Refusal`] carries the wait, and says when it is to be logged: at most once a bucket a window, with
 //! the bucket's refusals since its last line and no name.
 #![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by `login::Router` once the sign-in asks it")
+    not(any(test, unix)),
+    expect(dead_code, reason = "used by `login::Router` on Linux only")
 )]
 
 use std::io;
@@ -131,6 +131,10 @@ impl Buckets {
 
     /// Empties `name`'s bucket, its refusals included. A reservation still in flight on it settles against
     /// the emptied count.
+    #[cfg_attr(
+        all(unix, not(test)),
+        expect(dead_code, reason = "used by `control::handle` once it unlocks")
+    )]
     pub(crate) fn clear(&self, name: &str) {
         let index = self.index(name);
         lock(&self.0.buckets)[index] = Bucket::default();
