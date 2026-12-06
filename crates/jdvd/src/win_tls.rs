@@ -30,13 +30,16 @@ fn judged(files: &impl Trusted, path: &Path) -> io::Result<Vec<u8>> {
     Ok(body)
 }
 
-/// The bytes of `cert` and `key`, written first into `dir`, which must be a directory already, unless both are
-/// there. A pair refused just after its write is removed; a found one is kept, and the error says how to replace it.
+/// The bytes of `cert` and `key`, written first, for `names`, into `dir`, which must be a directory already,
+/// unless both are there. A found pair is kept whatever names it holds: deleting it is how the operator has it
+/// made again. A pair refused just after its write is removed; a found one is kept, and the error says how to
+/// replace it.
 pub(crate) fn own_pair(
     files: &impl Trusted,
     dir: &Path,
     cert: &Path,
     key: &Path,
+    names: &[String],
 ) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let found = cert.exists() && key.exists();
     if !found {
@@ -44,7 +47,7 @@ pub(crate) fn own_pair(
         if !fs::metadata(dir).map_err(unwritten)?.is_dir() {
             return Err(unwritten(io::ErrorKind::NotADirectory.into()));
         }
-        write_pair(cert, key, |tmp| {
+        write_pair(cert, key, names, |tmp| {
             OpenOptions::new().write(true).create_new(true).open(tmp)
         })
         .map_err(unwritten)?;
@@ -180,7 +183,7 @@ mod tests {
         let s = scratch("written");
         let (cert, key) = paths(&s.0);
         let seen = seam(&s.0, Ok(private()), Ok(private()));
-        let pair = own_pair(&seen, &s.0, &cert, &key).expect("written");
+        let pair = own_pair(&seen, &s.0, &cert, &key, &[]).expect("written");
         assert_eq!(pair, (CERT.to_vec(), KEY.to_vec()));
         let each = vec![(key.clone(), MAX), (cert.clone(), MAX)];
         assert_eq!(*seen.reads.borrow(), each);
@@ -193,10 +196,37 @@ mod tests {
         assert!(text(1).contains("PRIVATE KEY-----"));
         // Found the next time: judged again, never written again.
         let again = seam(&s.0, Ok(private()), Ok(private()));
-        let pair = own_pair(&again, &s.0, &cert, &key).expect("found");
+        let pair = own_pair(&again, &s.0, &cert, &key, &[]).expect("found");
         assert_eq!(pair, (CERT.to_vec(), KEY.to_vec()));
         assert_eq!(*again.reads.borrow(), each);
         assert_eq!(listing(&s.0), written);
+    }
+
+    /// The pair is written for the names given; a found one is kept whatever names are asked for, and no list
+    /// of names is written beside it.
+    #[test]
+    fn a_written_pair_holds_the_names_and_a_found_one_is_kept() {
+        use tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject};
+        let s = scratch("names");
+        let (cert, key) = paths(&s.0);
+        let seen = seam(&s.0, Ok(private()), Ok(private()));
+        let names = ["win-box-7".to_owned(), "localhost".to_owned()];
+        own_pair(&seen, &s.0, &cert, &key, &names).expect("written");
+        let der = CertificateDer::from_pem_file(&cert).expect("PEM");
+        let (_, parsed) = x509_parser::parse_x509_certificate(&der).expect("a certificate");
+        let san = parsed
+            .subject_alternative_name()
+            .expect("one")
+            .expect("names");
+        assert_eq!(
+            format!("{:?}", san.value.general_names),
+            r#"[DNSName("win-box-7"), DNSName("localhost")]"#
+        );
+        let kept = listing(&s.0);
+        let other = ["other".to_owned()];
+        own_pair(&seen, &s.0, &cert, &key, &other).expect("found");
+        assert_eq!(listing(&s.0), kept);
+        assert_eq!(kept.len(), 2, "the pair alone");
     }
 
     #[test]
@@ -205,13 +235,13 @@ mod tests {
         let dir = s.0.join("tls");
         let (cert, key) = paths(&dir);
         let seen = seam(&dir, Ok(private()), Ok(private()));
-        let e = own_pair(&seen, &dir, &cert, &key).expect_err("no directory");
+        let e = own_pair(&seen, &dir, &cert, &key, &[]).expect_err("no directory");
         let unwritten = format!("{}: cannot write the TLS pair there: ", dir.display());
         assert!(e.to_string().starts_with(&unwritten), "{e}");
         assert!(!dir.exists());
         // A file where the directory should be is not one either, and is left as it is.
         fs::write(&dir, b"").expect("a file");
-        let e = own_pair(&seen, &dir, &cert, &key).expect_err("a file");
+        let e = own_pair(&seen, &dir, &cert, &key, &[]).expect_err("a file");
         assert_eq!(e.to_string(), format!("{unwritten}not a directory"));
         assert!(dir.is_file());
         assert!(seen.reads.borrow().is_empty());
@@ -229,7 +259,7 @@ mod tests {
             let s = scratch(&format!("refused-{name}"));
             let (cert, key) = paths(&s.0);
             let seen = seam(&s.0, cert_facts, key_facts);
-            let e = own_pair(&seen, &s.0, &cert, &key).expect_err(name);
+            let e = own_pair(&seen, &s.0, &cert, &key, &[]).expect_err(name);
             let path = if name == "cert" { &cert } else { &key };
             assert_eq!(
                 e.to_string(),
@@ -256,7 +286,7 @@ mod tests {
             fs::write(&key, b"a found key").expect("key");
             let found = listing(&s.0);
             let seen = seam(&s.0, cert_facts, key_facts);
-            let e = own_pair(&seen, &s.0, &cert, &key).expect_err(name);
+            let e = own_pair(&seen, &s.0, &cert, &key, &[]).expect_err(name);
             let path = if name == "cert" { &cert } else { &key };
             let (c, k) = (cert.display(), key.display());
             let hint = format!("deleting both {c} and {k} makes jdvd write a new pair");

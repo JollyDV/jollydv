@@ -595,7 +595,7 @@ async fn serve_with<P: Platform>(
         .tls_cert
         .as_ref()
         .map(|(c, k)| (c.as_path(), k.as_path()));
-    let tls = tls::server_config(operator, &cfg.tls_dir)
+    let tls = tls::server_config(operator, &cfg.tls_dir, &cfg.listen)
         .map_err(|e| io::Error::other(TlsRefused(e.to_string())))?;
     let acceptor = TlsAcceptor::from(tls);
     // A build without WebTransport has no listener to start; main.rs refuses the flag at the parse.
@@ -1260,7 +1260,7 @@ pub(crate) mod tests {
             let (c, k) = operator_pair(&dir);
             (Some((c.clone(), k)), c)
         } else {
-            tls::server_config(None, &tls_dir).unwrap(); // makes the pair the test trusts
+            tls::server_config(None, &tls_dir, &cfg.listen).unwrap(); // makes the pair the test trusts
             (None, tls_dir.join("cert.pem"))
         };
         let cfg = Config { tls_cert, ..cfg };
@@ -1859,7 +1859,7 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("jdvd-server-two-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let cfg = config(&dir, &[]);
-        tls::server_config(None, &cfg.tls_dir).unwrap(); // makes the pair the test trusts
+        tls::server_config(None, &cfg.tls_dir, &cfg.listen).unwrap(); // makes the pair the test trusts
         let client = trusting(&cfg.tls_dir.join("cert.pem"));
         let lo: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let listeners = bind_all(&[lo, lo], true, TcpListener::bind).await.unwrap();
@@ -1897,7 +1897,7 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("jdvd-server-any-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let cfg = config(&dir, &[]);
-        tls::server_config(None, &cfg.tls_dir).unwrap(); // makes the pair the test trusts
+        tls::server_config(None, &cfg.tls_dir, &cfg.listen).unwrap(); // makes the pair the test trusts
         let client = trusting(&cfg.tls_dir.join("cert.pem"));
         let v4 = bind_tcp((Ipv4Addr::UNSPECIFIED, 0).into()).await.unwrap();
         let port = v4.local_addr().unwrap().port();
@@ -2119,7 +2119,7 @@ pub(crate) mod tests {
             webtransport: true,
             ..config(&dir, &[])
         };
-        tls::server_config(None, &cfg.tls_dir).unwrap(); // makes the pair the test trusts
+        tls::server_config(None, &cfg.tls_dir, &cfg.listen).unwrap(); // makes the pair the test trusts
         let client = trusting(&cfg.tls_dir.join("cert.pem"));
         // Each UDP socket is dropped here, for the start to bind.
         let listeners = vec![tcp_and_udp().await.0, tcp_and_udp().await.0];

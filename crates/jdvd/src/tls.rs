@@ -54,11 +54,58 @@ pub fn exposure_refusal(
     ))
 }
 
+/// The names the built-in certificate is made for, each once: the host's name when it is read and is a DNS name,
+/// `localhost`, then each listen address that is an address and not a wildcard, in their order.
+pub(crate) fn own_names(host: Option<&str>, listen: &[SocketAddr]) -> Vec<String> {
+    let ips = listen.iter().map(SocketAddr::ip);
+    let ips = ips
+        .filter(|ip| !ip.is_unspecified())
+        .map(|ip| ip.to_string());
+    let host = host.and_then(dns_name).into_iter();
+    let mut names = Vec::new();
+    for name in host.chain(["localhost".to_owned()]).chain(ips) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// `host` in lower case, when a certificate can hold it as a DNS name: labels of ASCII letters, digits and inner
+/// hyphens, each of 1 to 63 bytes, 253 bytes in all, and not the text of an address.
+fn dns_name(host: &str) -> Option<String> {
+    let label = |l: &str| {
+        let inner = l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        (1..=63).contains(&l.len()) && inner && !l.starts_with('-') && !l.ends_with('-')
+    };
+    let named = host.len() <= 253 && host.split('.').all(label);
+    (named && host.parse::<std::net::IpAddr>().is_err()).then(|| host.to_ascii_lowercase())
+}
+
+/// The host's own name, as the system gives it; `None` when it can't be read as text.
+fn host_name() -> Option<String> {
+    #[cfg(unix)]
+    return Some(rustix::system::uname().nodename().to_str().ok()?.to_owned());
+    #[cfg(windows)]
+    return std::env::var("COMPUTERNAME").ok();
+}
+
 /// Builds the server config from `operator` (certificate and key PEM paths) if given, else from
-/// the self-signed pair in `dir`, making it first when it is not there.
+/// the self-signed pair in `dir`, making it first when it is not there: for the host's name, `localhost` and
+/// the `listen` addresses ([`own_names`]).
 pub fn server_config(
     operator: Option<(&Path, &Path)>,
     dir: &Path,
+    listen: &[SocketAddr],
+) -> io::Result<Arc<ServerConfig>> {
+    config_for(operator, dir, &own_names(host_name().as_deref(), listen))
+}
+
+/// [`server_config`] with the names of a built-in certificate it makes.
+fn config_for(
+    operator: Option<(&Path, &Path)>,
+    dir: &Path,
+    names: &[String],
 ) -> io::Result<Arc<ServerConfig>> {
     let own = (dir.join("cert.pem"), dir.join("key.pem"));
     let (cert, key) = match operator {
@@ -76,7 +123,7 @@ pub fn server_config(
                     own.0.display()
                 );
             } else {
-                generate(dir, &own.0, &own.1)?;
+                generate(dir, &own.0, &own.1, names)?;
                 eprintln!(
                     "jdvd: TLS: no certificate supplied; made a self-signed one in {} (browsers will warn; pass --tls-cert and --tls-key to use your own)",
                     dir.display()
@@ -88,7 +135,7 @@ pub fn server_config(
         #[cfg(windows)]
         None => {
             let files = jdv_platform_win::trusted::Win32;
-            let pair = crate::win_tls::own_pair(&files, dir, &own.0, &own.1)?;
+            let pair = crate::win_tls::own_pair(&files, dir, &own.0, &own.1, names)?;
             eprintln!("jdvd: TLS: using the self-signed pair in {}", dir.display());
             pair
         }
@@ -184,10 +231,10 @@ fn warn_if_shared(key: &Path) {
     }
 }
 
-/// Makes the TLS directory 0700 if it is missing, then writes a fresh pair there with
+/// Makes the TLS directory 0700 if it is missing, then writes a fresh pair for `names` there with
 /// [`write_pair`], each file 0600.
 #[cfg(unix)]
-fn generate(dir: &Path, cert: &Path, key: &Path) -> io::Result<()> {
+fn generate(dir: &Path, cert: &Path, key: &Path, names: &[String]) -> io::Result<()> {
     use std::fs::OpenOptions;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     fs::DirBuilder::new()
@@ -195,7 +242,7 @@ fn generate(dir: &Path, cert: &Path, key: &Path) -> io::Result<()> {
         .mode(0o700)
         .create(dir)?;
     // create_new refuses to follow a planted symlink.
-    write_pair(cert, key, |tmp| {
+    write_pair(cert, key, names, |tmp| {
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -204,16 +251,17 @@ fn generate(dir: &Path, cert: &Path, key: &Path) -> io::Result<()> {
     })
 }
 
-/// Writes a fresh self-signed pair, replacing any half-present one. Each file is made by `create`
+/// Writes a fresh self-signed pair for `names`, replacing any half-present one. Each file is made by `create`
 /// at a temporary name, written, synced and renamed into place, key first: a crash leaves no
 /// truncated file, and a missing `cert.pem` makes the next start write again.
 pub(crate) fn write_pair(
     cert: &Path,
     key: &Path,
+    names: &[String],
     create: impl Fn(&Path) -> io::Result<File>,
 ) -> io::Result<()> {
     use std::io::Write;
-    let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).map_err(other)?;
+    let ck = rcgen::generate_simple_self_signed(names).map_err(other)?;
     let _ = fs::remove_file(cert);
     for (path, pem) in [(key, ck.signing_key.serialize_pem()), (cert, ck.cert.pem())] {
         let tmp = path.with_extension("pem.tmp");
@@ -235,7 +283,7 @@ pub(crate) fn write_pair(
 #[cfg(test)]
 pub(crate) fn test_config(dir: &Path) -> Arc<ServerConfig> {
     #[cfg(unix)]
-    return server_config(None, dir).unwrap();
+    return server_config(None, dir, &[]).unwrap();
     #[cfg(not(unix))]
     {
         let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
@@ -243,7 +291,7 @@ pub(crate) fn test_config(dir: &Path) -> Arc<ServerConfig> {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(&c, ck.cert.pem()).unwrap();
         std::fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
-        server_config(Some((&c, &k)), dir).unwrap()
+        server_config(Some((&c, &k)), dir, &[]).unwrap()
     }
 }
 
@@ -328,7 +376,7 @@ mod tests {
     fn self_signed_is_made_0600_and_reused() {
         let s = scratch("own");
         let dir = s.0.join("tls");
-        server_config(None, &dir).unwrap();
+        server_config(None, &dir, &[]).unwrap();
         let cert = fs::read(dir.join("cert.pem")).unwrap();
         for f in ["cert.pem", "key.pem"] {
             let m = fs::metadata(dir.join(f)).unwrap().permissions().mode();
@@ -339,8 +387,76 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names.len(), 2, "no temporary files left: {names:?}");
-        server_config(None, &dir).unwrap();
+        server_config(None, &dir, &[]).unwrap();
         assert_eq!(cert, fs::read(dir.join("cert.pem")).unwrap());
+    }
+
+    /// The names in the certificate at `cert`, each with its type: `dns:` and the name, or `ip:` and the address.
+    #[cfg(unix)]
+    fn names_in(cert: &Path) -> Vec<String> {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        use x509_parser::extensions::GeneralName;
+        let der = CertificateDer::from_pem_file(cert).unwrap();
+        let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+        let san = cert.subject_alternative_name().unwrap().unwrap();
+        let text = |n: &GeneralName| match n {
+            GeneralName::DNSName(d) => format!("dns:{d}"),
+            GeneralName::IPAddress(b) => match <[u8; 4]>::try_from(*b) {
+                Ok(v4) => format!("ip:{}", Ipv4Addr::from(v4)),
+                Err(_) => format!("ip:{}", Ipv6Addr::from(<[u8; 16]>::try_from(*b).unwrap())),
+            },
+            other => panic!("{other:?}"),
+        };
+        san.value.general_names.iter().map(text).collect()
+    }
+
+    /// Two literal listen addresses, as numbers, and their texts.
+    fn two_addresses() -> ([SocketAddr; 2], [String; 2]) {
+        let v4 = std::net::Ipv4Addr::new(192, 0, 2, 7);
+        let v6 = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 7);
+        ([on(v4), on(v6)], [v4.to_string(), v6.to_string()])
+    }
+
+    /// The host's name in lower case, `localhost`, then each literal listen address, each once.
+    #[test]
+    fn the_names_are_the_host_localhost_and_the_literal_listen_addresses() {
+        let (listen, [v4, v6]) = two_addresses();
+        let names = own_names(Some("Box-7.example.test"), &listen);
+        assert_eq!(names, ["box-7.example.test", "localhost", &v4, &v6]);
+        let twice = [listen[0], SocketAddr::new(listen[0].ip(), 9443)];
+        assert_eq!(own_names(Some("localhost"), &twice), ["localhost", &v4]);
+    }
+
+    /// A wildcard address adds no name, and a host name that can't be read or isn't a DNS name is left out.
+    #[test]
+    fn a_wildcard_address_or_an_unusable_host_name_adds_no_name() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        let wild = [on(Ipv4Addr::UNSPECIFIED), on(Ipv6Addr::UNSPECIFIED)];
+        assert_eq!(own_names(Some("box"), &wild), ["box", "localhost"]);
+        for host in [
+            None,
+            Some(""),
+            Some("a b"),
+            Some("box_1"),
+            Some("-box"),
+            Some("h\u{e9}te"),
+        ] {
+            assert_eq!(own_names(host, &wild), ["localhost"], "{host:?}");
+        }
+        let long = "a".repeat(64);
+        assert_eq!(own_names(Some(&long), &[]), ["localhost"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_built_in_certificate_holds_its_names() {
+        let s = scratch("names");
+        let (listen, [v4, v6]) = two_addresses();
+        config_for(None, &s.0, &own_names(Some("box-7"), &listen)).unwrap();
+        // The host's name and `localhost` as DNS names, each address as an IP name.
+        let held = names_in(&s.0.join("cert.pem"));
+        let (v4, v6) = (format!("ip:{v4}"), format!("ip:{v6}"));
+        assert_eq!(held, ["dns:box-7", "dns:localhost", &v4, &v6]);
     }
 
     #[cfg(unix)]
@@ -348,7 +464,7 @@ mod tests {
     fn half_present_pair_is_replaced() {
         let s = scratch("half");
         fs::write(s.0.join("cert.pem"), "junk").unwrap();
-        server_config(None, &s.0).unwrap();
+        server_config(None, &s.0, &[]).unwrap();
         let cert = fs::read_to_string(s.0.join("cert.pem")).unwrap();
         assert!(cert.starts_with("-----BEGIN CERTIFICATE-----"), "{cert}");
         assert!(s.0.join("key.pem").exists());
@@ -362,7 +478,7 @@ mod tests {
         fs::write(&c, ck.cert.pem()).unwrap();
         fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
         let dir = scratch("op-dir");
-        server_config(Some((&c, &k)), &dir.0).unwrap();
+        server_config(Some((&c, &k)), &dir.0, &[]).unwrap();
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
     }
 
@@ -372,8 +488,8 @@ mod tests {
         let d = &s.0;
         fs::write(d.join("c.pem"), "not pem").unwrap();
         fs::write(d.join("k.pem"), "not pem").unwrap();
-        assert!(server_config(Some((&d.join("c.pem"), &d.join("k.pem"))), d).is_err());
-        assert!(server_config(Some((&d.join("none"), &d.join("none"))), d).is_err());
+        assert!(server_config(Some((&d.join("c.pem"), &d.join("k.pem"))), d, &[]).is_err());
+        assert!(server_config(Some((&d.join("none"), &d.join("none"))), d, &[]).is_err());
     }
 
     /// Writes an operator pair in `d` with the key at `mode`; returns (cert, key).
@@ -402,7 +518,7 @@ mod tests {
             let s = scratch(&format!("mode-{mode:o}"));
             let (c, k) = operator_pair(&s.0, mode);
             crate::log::capture::start();
-            server_config(Some((&c, &k)), &s.0).unwrap();
+            server_config(Some((&c, &k)), &s.0, &[]).unwrap();
             assert_eq!(crate::log::capture::take(), [mode_warning(&k, mode)]);
         }
     }
@@ -414,7 +530,7 @@ mod tests {
             let s = scratch(&format!("mode-{mode:o}"));
             let (c, k) = operator_pair(&s.0, mode);
             crate::log::capture::start();
-            server_config(Some((&c, &k)), &s.0).unwrap();
+            server_config(Some((&c, &k)), &s.0, &[]).unwrap();
             assert!(crate::log::capture::take().is_empty(), "{mode:o}");
         }
     }
@@ -428,7 +544,7 @@ mod tests {
             let link = s.0.join("privkey.pem");
             std::os::unix::fs::symlink(&k, &link).unwrap();
             crate::log::capture::start();
-            server_config(Some((&c, &link)), &s.0).unwrap();
+            server_config(Some((&c, &link)), &s.0, &[]).unwrap();
             let want: Vec<String> = if warns {
                 vec![mode_warning(&link, mode)]
             } else {
@@ -442,10 +558,10 @@ mod tests {
     #[test]
     fn self_signed_key_is_not_checked() {
         let s = scratch("own-unchecked");
-        server_config(None, &s.0).unwrap();
+        server_config(None, &s.0, &[]).unwrap();
         fs::set_permissions(s.0.join("key.pem"), fs::Permissions::from_mode(0o644)).unwrap();
         crate::log::capture::start();
-        server_config(None, &s.0).unwrap();
+        server_config(None, &s.0, &[]).unwrap();
         assert!(crate::log::capture::take().is_empty());
     }
 
