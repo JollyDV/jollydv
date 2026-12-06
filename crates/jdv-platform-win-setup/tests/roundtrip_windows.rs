@@ -151,8 +151,16 @@ fn protected_copy(source: &Path) -> Scratch {
     let grant = ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/T", "/Q"];
     let (ok, out) = tool("icacls.exe", &[&[utf8(&copy.0)][..], &grant].concat());
     assert!(ok, "protect the copy: {out}");
-    let (ok, out) = tool("icacls.exe", &[utf8(&copy.0), "/setowner", "*S-1-5-32-544", "/T", "/Q"]);
-    assert!(ok, "own the copy: {out}");
+    // A file just copied can be held for a moment (a scan of a new script, say): try a few times, and with /C list
+    // every file that fails, not only the first.
+    let mut tries = Vec::new();
+    let owned = (0..5).any(|i| {
+        if i > 0 { std::thread::sleep(Duration::from_secs(3)); }
+        let (ok, out) = tool("icacls.exe", &[utf8(&copy.0), "/setowner", "*S-1-5-32-544", "/T", "/C", "/Q"]);
+        tries.push(out);
+        ok
+    });
+    assert!(owned, "own the copy: {tries:?}");
     copy
 }
 
