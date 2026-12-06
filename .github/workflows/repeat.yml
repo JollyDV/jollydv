@@ -1,8 +1,9 @@
 name: repeat
-# `cargo test --workspace`, three times on main's head every night at 03:31 UTC, in a workflow of its own, so a flaky
-# failure never turns the `ci` check red. Each failing test is read the next morning and fixed: a flake is a
-# defect. Every repeat runs even after a failure, and the step fails if any did. It builds cold, with no cache of
-# its own (cache writes are kept to ci's and package's main pushes).
+# `cargo test --workspace`, three times on the default branch's head every night at 03:31 UTC, in a workflow of its
+# own, so a flaky failure never turns the `ci` check red. Each failing test is read the next morning and fixed: a flake
+# is a defect. Every repeat runs even after a failure, and the step fails if any did. It builds cold, with no cache of
+# its own (cache writes are kept to ci's and package's default-branch pushes). A schedule runs on the default branch;
+# a dispatch runs only there.
 on:
   schedule:
     - cron: "31 3 * * *"
@@ -15,7 +16,7 @@ permissions:
 jobs:
   repeat:
     name: repeat
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
