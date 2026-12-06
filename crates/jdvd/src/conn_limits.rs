@@ -71,10 +71,6 @@ pub struct Limits {
 
 impl Limits {
     /// A table for a server with these trusted sources.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by `server::serve` once the flag is parsed")
-    )]
     pub fn new(trusted: &Trusted) -> Self {
         Limits {
             wide: !trusted.is_empty(),

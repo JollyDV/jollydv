@@ -92,6 +92,8 @@ use std::path::PathBuf;
 
 use jdv_proto::file_quota::{MAX_QUOTA_GIB, MAX_QUOTA_TRANSFERS, QuotaLimits};
 
+use crate::trusted_source::Trusted;
+
 /// `--help`'s text without the spike, which only `spike` builds have: see [`help`].
 const HELP: &str = "usage: jdvd [flags]
   --agent-path PATH       the agent binary (default: jdv-agent next to jdvd)
@@ -103,6 +105,8 @@ const HELP: &str = "usage: jdvd [flags]
   --tls-cert PATH         PEM certificate, with --tls-key (default: self-signed)
   --tls-key PATH          PEM private key, with --tls-cert
   --self-signed-ok        serve beyond loopback on the built-in self-signed certificate (default: refused)
+  --trusted-source CIDR   a network the users come from, exempt from the per-source limits; may be given more than
+                          once (default: none)
   --openh264-path PATH    libopenh264 (default: /usr/lib/jdv/libopenh264.so)
                           OpenH264 Video Codec provided by Cisco Systems, Inc.
   --web-dir DIR           the web bundle (default: web/dist)
@@ -167,11 +171,11 @@ const WINDOWS_OPENH264_DEFAULT: &str = "(default: openh264.dll next to jdvd)";
 
 /// The flags that take a value.
 #[rustfmt::skip]
-const VALUE_FLAGS: [&str; 18] = [
+const VALUE_FLAGS: [&str; 19] = [
     "--agent-path", "--xkb-layout", "--max-bitrate-bps", "--max-fps", "--idle-timeout",
     "--tls-cert", "--tls-key", "--openh264-path", "--web-dir", "--source-url",
     "--session-worker-path", "--file-transfer", "--file-quota-transfers", "--file-quota-gib",
-    "--webtransport", "--audio", "--clipboard", "--listen",
+    "--webtransport", "--audio", "--clipboard", "--listen", "--trusted-source",
 ];
 
 /// The largest value of a quota flag, or `None` for any other flag.
@@ -586,6 +590,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
     let (mut layout, mut cert, mut key) = ("us".to_owned(), None, None);
     let mut worker = beside(&exe, "jdv-session-worker", EXE_SUFFIX);
     let (mut quota_transfers, mut quota_gib) = (None, None);
+    let mut trusted = Vec::new();
     let mut self_signed_ok = false;
     #[cfg(all(feature = "spike", unix))]
     let mut spike = false;
@@ -673,6 +678,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
                 }
                 cfg.listen.push(addr);
             }
+            "--trusted-source" => trusted.push(v.clone()),
             "--tls-cert" => cert = Some(PathBuf::from(&v)),
             "--tls-key" => key = Some(PathBuf::from(&v)),
             "--openh264-path" => cfg.openh264_path = PathBuf::from(&v),
@@ -725,6 +731,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
             _ => cfg.source_url = v.clone(), // --source-url
         }
     }
+    cfg.trusted = Trusted::parse(&trusted).map_err(|e| format!("--trusted-source: {e}"))?;
     cfg.tls_cert = match (cert, key) {
         (Some(c), Some(k)) => Some((c, k)),
         (None, None) => None,
@@ -1516,6 +1523,37 @@ mod tests {
         let any6 = format!("[{}]:8443", std::net::Ipv6Addr::UNSPECIFIED);
         let both = p(&["--listen", "0.0.0.0:8443", "--listen", &any6]);
         assert_eq!(both.unwrap().unwrap().cfg.listen.len(), 2);
+    }
+
+    /// Each `--trusted-source` adds a range or an address; none gives the empty set; `--help` lists it.
+    #[test]
+    fn trusted_source_flags_build_the_set() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        let v4 = Ipv4Addr::new(192, 0, 2, 0);
+        let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let (a, b) = (format!("{v4}/24"), v6.to_string());
+        let c = p(&["--trusted-source", &a, "--trusted-source", &b]).unwrap();
+        let t = c.unwrap().cfg.trusted;
+        assert_eq!(t.len(), 2);
+        assert!(t.contains(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200))));
+        assert!(t.contains(IpAddr::V6(v6)));
+        assert!(!t.contains(IpAddr::V4(Ipv4Addr::new(192, 0, 3, 1))));
+        assert!(p(&[]).unwrap().unwrap().cfg.trusted.is_empty());
+        assert!(help().contains("  --trusted-source CIDR "), "{}", help());
+    }
+
+    /// A `--trusted-source` value that isn't a range or an address is an error naming the flag and the value.
+    #[test]
+    fn a_bad_trusted_source_is_refused() {
+        let too_long = format!("{}/33", std::net::Ipv4Addr::new(192, 0, 2, 0));
+        for bad in ["classroom", "", &too_long] {
+            let e = p(&["--trusted-source", bad]).err();
+            let e = e.unwrap_or_else(|| panic!("{bad:?} accepted"));
+            assert!(e.starts_with("--trusted-source: "), "{e}");
+            assert!(e.contains(&format!("{bad:?}")), "{e}");
+        }
+        let e = p(&["--trusted-source"]).err().expect("accepted");
+        assert_eq!(e, "--trusted-source needs a value");
     }
 
     /// Port 0 is refused, naming the value: the UDP socket of `--webtransport on` shares the port's number.

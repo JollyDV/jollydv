@@ -4,13 +4,6 @@
 //! the prefix are cleared. An IPv4-mapped IPv6 address is looked up as the IPv4 address it maps,
 //! so it matches an IPv4 range. The set keys nothing: the connection and sign-in limits key a
 //! source as before, and take [`Trusted::contains`]'s answer from their caller as a flag.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by `server::accept_tcp` once the flag is parsed"
-    )
-)]
 
 use std::net::IpAddr;
 

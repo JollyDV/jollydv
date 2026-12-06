@@ -23,6 +23,8 @@
 #   --tls-cert PATH         PEM certificate, with --tls-key (default: self-signed)
 #   --tls-key PATH          PEM private key, with --tls-cert
 #   --self-signed-ok        serve beyond loopback on the built-in self-signed certificate (default: refused)
+#   --trusted-source CIDR   a network the users come from, exempt from the per-source limits; may be given
+#                           more than once (default: none)
 #   --openh264-path PATH    leave this alone: the agent and jdv-openh264 use the fixed path
 #                           /usr/lib/jdv/libopenh264.so, so pointing jdvd elsewhere makes it offer H.264
 #                           that the agent can't encode, or hide H.264 that it can.

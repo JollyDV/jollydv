@@ -419,6 +419,7 @@ mod tests {
             pam: crate::platform::Pam::system(),
             limiter: Arc::default(),
             tokens: Arc::default(),
+            trusted: Default::default(),
             #[cfg(unix)]
             allow_root: false,
             #[cfg(unix)]

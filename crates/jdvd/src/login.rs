@@ -21,6 +21,7 @@ use crate::platform::Pam;
 pub use crate::platform::account_of;
 use crate::ratelimit::{Limiter, Login, Outcome, Ticket};
 use crate::tokens::Tokens;
+use crate::trusted_source::Trusted;
 
 const MAX_HEAD: usize = 8 * 1024;
 pub(crate) const MAX_BODY: usize = 4 * 1024;
@@ -117,6 +118,8 @@ pub struct Router {
     pub pam: Pam,
     pub limiter: Arc<Mutex<Limiter>>,
     pub tokens: Arc<Mutex<Tokens>>,
+    /// `--trusted-source`: the addresses exempt from the per-source limits.
+    pub trusted: Trusted,
     /// `--allow-root`: without it a uid-0 name gets a wrong password's answer, and PAM is
     /// asked under the reserved name, never root's.
     #[cfg(unix)]
@@ -347,6 +350,7 @@ mod tests {
             pam: Pam::new(pam.clone()),
             limiter: Arc::default(),
             tokens: Arc::default(),
+            trusted: Default::default(),
             allow_root,
             account_of: fake_account,
         };

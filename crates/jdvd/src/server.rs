@@ -44,6 +44,7 @@ use crate::login::{MAX_BODY, Resp, Router, error, lock, now};
 use crate::platform::Pam;
 use crate::ratelimit::{Conn, Source};
 use crate::sessions::{self, Platform, Registry};
+use crate::trusted_source::Trusted;
 use crate::{handshake, tls, upgrade};
 #[cfg(feature = "webtransport")]
 use crate::{wt_conn, wt_server};
@@ -78,6 +79,8 @@ pub struct Config {
     pub account_of: fn(&str) -> io::Result<(String, u32)>,
     /// `--webtransport`: the QUIC listener on the TCP listener's address and port.
     pub webtransport: bool,
+    /// `--trusted-source`: the ranges exempt from the per-source limits; empty by default.
+    pub trusted: Trusted,
 }
 
 impl Default for Config {
@@ -108,7 +111,17 @@ impl Default for Config {
             #[cfg(unix)]
             account_of: crate::login::account_of,
             webtransport: false,
+            trusted: Trusted::default(),
         }
+    }
+}
+
+/// The start-up line on `--trusted-source`.
+fn trusted_line(trusted: &Trusted) -> String {
+    match trusted.len() {
+        0 => "no trusted sources: every address meets the per-source limits".to_owned(),
+        1 => "trusted sources: 1 range".to_owned(),
+        n => format!("trusted sources: {n} ranges"),
     }
 }
 
@@ -633,6 +646,9 @@ async fn serve_with<P: Platform>(
     if cfg.allow_root {
         log::warn!("--allow-root is set: root may sign in");
     }
+    log::info!("{}", trusted_line(&cfg.trusted));
+    // 256 unauthenticated connections in all with a trusted source, else 64.
+    let limits = Arc::new(Mutex::new(Limits::new(&cfg.trusted)));
     let cap = Capability::detect(&cfg.openh264_path, pinned());
     if let Some(line) = h264_notice(&cap) {
         log::info!("{line}");
@@ -644,12 +660,13 @@ async fn serve_with<P: Platform>(
             pam,
             limiter: Arc::default(),
             tokens: Arc::default(),
+            trusted: cfg.trusted,
             #[cfg(unix)]
             allow_root: cfg.allow_root,
             #[cfg(unix)]
             account_of: cfg.account_of,
         },
-        limits: Arc::default(),
+        limits,
         kills: Mutex::default(),
         refusals: Arc::default(),
         cap,
@@ -754,14 +771,14 @@ async fn accept_tcp<P: Platform>(listener: TcpListener, sh: Arc<Shared<P>>, acce
         };
         tune_quietly(&tcp, jdv_transport::socket::CONGESTION, &warned);
         // Before `admit`, so a source over its rate never takes a slot or evicts a holder.
-        let limiter = &sh.router.limiter;
+        let (limiter, trusted) = (&sh.router.limiter, sh.router.trusted.contains(peer.ip()));
         let limited =
-            lock(limiter).check_conn(Conn::TlsHandshake, Source::from(peer.ip()), false, now());
+            lock(limiter).check_conn(Conn::TlsHandshake, Source::from(peer.ip()), trusted, now());
         if limited.is_err() {
             lock(refusals).add(Refused::Rate, Via::Tcp, peer.ip());
             continue; // dropping `tcp` closes it
         }
-        let admit = lock(&sh.limits).admit(peer.ip().into(), false);
+        let admit = lock(&sh.limits).admit(peer.ip().into(), trusted);
         let Admit::Accepted { id, evicted } = admit else {
             lock(refusals).add(Refused::Slots, Via::Tcp, peer.ip());
             continue; // refused: dropping `tcp` closes it
@@ -790,6 +807,7 @@ impl Shared<Unsupported> {
                 pam: Pam::system(),
                 limiter: Arc::default(),
                 tokens: Arc::default(),
+                trusted: Default::default(),
                 #[cfg(unix)]
                 allow_root: false,
                 #[cfg(unix)]
@@ -1009,8 +1027,8 @@ async fn route<P: Platform>(
     }
     let mut r = match path.as_str() {
         "/ws" if get => {
-            let src = Source::from(ip);
-            match lock(&sh.router.limiter).check_conn(Conn::WsUpgrade, src, false, now()) {
+            let (src, trusted) = (Source::from(ip), sh.router.trusted.contains(ip));
+            match lock(&sh.router.limiter).check_conn(Conn::WsUpgrade, src, trusted, now()) {
                 Ok(()) => ws(&sh, &slot, kill, clock.clone(), &mut req, ip),
                 Err(retry_after_s) => {
                     let mut r = error(S::TOO_MANY_REQUESTS, "rate_limited");
@@ -2389,6 +2407,44 @@ pub(crate) mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The start-up line says how many trusted ranges there are, or that there are none.
+    #[test]
+    fn the_trusted_line_counts_the_ranges() {
+        assert_eq!(
+            trusted_line(&Trusted::default()),
+            "no trusted sources: every address meets the per-source limits"
+        );
+        let one = Trusted::parse([std::net::Ipv4Addr::new(192, 0, 2, 0).to_string()]).unwrap();
+        assert_eq!(trusted_line(&one), "trusted sources: 1 range");
+        let a = format!("{}/24", std::net::Ipv4Addr::new(192, 0, 2, 0));
+        let two = Trusted::parse([a, std::net::Ipv6Addr::LOCALHOST.to_string()]).unwrap();
+        assert_eq!(trusted_line(&two), "trusted sources: 2 ranges");
+    }
+
+    /// A trusted address holds a ninth unauthenticated connection; another address doesn't.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_trusted_address_holds_a_ninth_connection() {
+        let dir = std::env::temp_dir().join(format!("jdvd-server-trusted9-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let trusted = std::net::Ipv4Addr::new(127, 0, 0, 2).to_string();
+        let cfg = Config {
+            trusted: Trusted::parse([trusted]).unwrap(),
+            ..config(&dir, &[])
+        };
+        let f = launch(dir, cfg, false).await;
+        let mut held = Vec::new();
+        for n in [2, 3] {
+            for _ in 0..8 {
+                held.push(connect_from(&f, n).await);
+            }
+        }
+        let mut trusted = connect_from(&f, 2).await;
+        let mut other = connect_from(&f, 3).await;
+        assert!(closes_within(&mut other, Duration::from_secs(2)).await);
+        assert!(!closes_within(&mut trusted, Duration::from_millis(200)).await);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn ninth_unauthenticated_connection_from_one_source_is_closed() {
@@ -2952,6 +3008,7 @@ pub(crate) mod tests {
                 pam: Pam::system(),
                 limiter: Arc::default(),
                 tokens: Arc::default(),
+                trusted: Default::default(),
                 #[cfg(unix)]
                 allow_root: false,
                 #[cfg(unix)]
