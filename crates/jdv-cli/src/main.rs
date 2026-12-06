@@ -20,7 +20,8 @@ const DEFAULT_SOCKET: &str = "/run/jdv/control.sock";
 /// A response larger than this is refused (256 rows fit well inside).
 const MAX_MESSAGE: usize = 1 << 20;
 
-const USAGE: &str = "usage: jdv status | jdv session list | jdv session close <id>";
+const USAGE: &str =
+    "usage: jdv status | jdv session list | jdv session close <id> | jdv unlock <name>";
 
 fn version_line() -> String {
     format!("jdv {}", env!("CARGO_PKG_VERSION"))
@@ -34,6 +35,9 @@ fn parse(args: &[String]) -> Result<Request, String> {
         ["session", "list"] => Ok(Request::SessionList),
         ["session", "close", id] => Ok(Request::SessionClose {
             id: (*id).to_owned(),
+        }),
+        ["unlock", name] => Ok(Request::Unlock {
+            name: (*name).to_owned(),
         }),
         _ => Err(USAGE.to_owned()),
     }
@@ -222,6 +226,26 @@ mod tests {
         };
         let (out, _) = call("closeerr", &["session", "close", "zz"], err);
         assert_eq!(out.unwrap_err(), "no such session");
+    }
+
+    #[test]
+    fn unlock() {
+        let alice = Request::Unlock {
+            name: "alice".into(),
+        };
+        assert_eq!(parse(&args(&["unlock", "alice"])), Ok(alice.clone()));
+        for bad in [&["unlock"][..], &["unlock", "alice", "bob"]] {
+            assert_eq!(parse(&args(bad)), Err(USAGE.to_owned()), "{bad:?}");
+        }
+        assert!(USAGE.contains(" | jdv unlock <name>"), "{USAGE}");
+        let (out, seen) = call("unlock", &["unlock", "alice"], Response::Unlocked);
+        assert_eq!((out.unwrap(), seen), ("unlocked".to_owned(), alice));
+        // An older jdvd's answer is shown as it is.
+        let old = Response::Error {
+            message: "malformed request".into(),
+        };
+        let (out, _) = call("unlockold", &["unlock", "alice"], old);
+        assert_eq!(out.unwrap_err(), "malformed request");
     }
 
     #[test]
