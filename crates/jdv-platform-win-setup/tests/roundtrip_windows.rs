@@ -7,14 +7,14 @@
 #![cfg(windows)]
 
 use std::fs;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use jdv_platform_win_setup::args;
 use jdv_platform_win_setup::names::{
-    INSTALL_DIR_NAME, RULE_GROUP, RULE_NAME, SERVICE_NAME, UNINSTALL_KEY_NAME,
+    INSTALL_DIR_NAME, PORT, RULE_GROUP, RULE_NAME, SERVICE_NAME, UNINSTALL_KEY_NAME,
 };
 use jdv_platform_win_setup::plan::{KEPT_MARKER_NAME, MANIFEST_NAME};
 
@@ -184,6 +184,25 @@ fn scoped(what: &str, out: &str) {
     assert!(out.contains(&format!("firewall: TCP 8443 from {}", scope())), "{what}: {out}");
 }
 
+/// After an install or an upgrade: the service's command line, as `sc.exe qc` shows it, holds the installer's
+/// `--listen` and the accepted built-in certificate; the service runs; and the port takes a connection.
+#[rustfmt::skip]
+fn listening(what: &str) {
+    let qc = words("sc.exe", &["qc", SERVICE_NAME]);
+    let listen = format!("--listen \"{}:{PORT}\"", Ipv4Addr::UNSPECIFIED);
+    assert!(qc.contains(&listen) && qc.contains(" --self-signed-ok"), "{what}: {qc}");
+    let state = words("sc.exe", &["query", SERVICE_NAME]);
+    assert!(state.contains("STATE : 4 RUNNING"), "{what}: {state}");
+    // The service reports that it runs a moment before it listens: try for half a minute.
+    let port = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
+    let answers = (0..30).any(|_| {
+        let ok = TcpStream::connect_timeout(&port, Duration::from_secs(1)).is_ok();
+        if !ok { std::thread::sleep(Duration::from_secs(1)); }
+        ok
+    });
+    assert!(answers, "{what}: nothing answers on {port}");
+}
+
 /// `jdv-setup install` from `source`, unattended and without OpenH264, with `more` flags.
 #[rustfmt::skip]
 fn install_with(source: &Path, more: &[&str]) -> (i32, String) {
@@ -244,16 +263,21 @@ fn round_trip(source: &Path, run: usize) {
     let before = snapshot();
     // No `--remote-address`: refused before any change, so there is no service and no rule.
     refused_with(source, &["--self-signed-ok"], "an install with no scope", "refused: no -RemoteAddress");
+    // No certificate and no `--self-signed-ok`: refused the same way.
+    let no_certificate = "refused: the service's command line holds no certificate";
+    refused_with(source, &["--remote-address", &scope()], "an install with no certificate", no_certificate);
     assert!(!tool("sc.exe", &["query", SERVICE_NAME]).0 && rule_scope().is_none(), "run {run}: a service or a rule");
     let (code, out) = install(source);
     assert_eq!(code, 0, "run {run}, first install: {out}");
     scoped("the first install", &out);
+    listening("the first install");
     let (_, out) = setup(None, &["check"]);
     let mut lines = out.lines().filter(|l| !l.trim().is_empty()).peekable();
     assert!(lines.peek().is_some() && lines.all(|l| l.contains(" PASS")), "run {run}, check: {out}");
     witnesses();
 
-    // The upgrade keeps the service's registry key and, given no `--remote-address`, the rule's scope.
+    // The upgrade keeps the service's registry key and, given neither flag, the rule's scope, `--listen` and the
+    // accepted certificate.
     let key = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{SERVICE_NAME}");
     assert!(tool("reg.exe", &["add", &key, "/v", MARKER, "/t", "REG_DWORD", "/d", "1", "/f"]).0, "the marker");
     change_build();
@@ -261,6 +285,7 @@ fn round_trip(source: &Path, run: usize) {
     assert_eq!(code, 0, "run {run}, upgrade: {out}");
     assert!(tool("reg.exe", &["query", &key, "/v", MARKER]).0, "run {run}: the service was recreated");
     scoped("the upgrade", &out);
+    listening("the upgrade");
 
     // #2049: an uninstall without `--purge` keeps the data directory and its marker; an install adopts it.
     let data = known("ProgramData");
