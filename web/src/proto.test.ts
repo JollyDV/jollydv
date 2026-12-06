@@ -34,7 +34,7 @@ test("header golden vectors", () => {
 
 test("channel limits table", () => {
   const rows: [number, p.Dir, number | undefined][] = [
-    [0, "c2s", 4096], [0, "s2c", 16384], [1, "c2s", 0], [1, "s2c", 8 << 20], [2, "s2c", 1 << 20],
+    [0, "c2s", 4096], [0, "s2c", 32768], [1, "c2s", 0], [1, "s2c", 8 << 20], [2, "s2c", 1 << 20],
     [3, "c2s", 64], [3, "s2c", 0], [4, "c2s", 33024], [5, "s2c", 33024], [6, "c2s", undefined], [16, "s2c", undefined],
   ];
   for (const [ch, dir, want] of rows) assert.equal(p.maxBody(ch, dir), want, `${ch} ${dir}`);
@@ -154,6 +154,9 @@ test("header validation", () => {
     [hdr(16, 0x8000, 0, 0), "c2s", undefined, "bad_channel"],
     [hdr(0, 0x0003, 1, 4097), "c2s", undefined, "too_large"],
     [hdr(0, 0x0004, 1, 16384), "s2c", undefined, "ok"],
+    [hdr(0, 0x000b, 1, 16423), "s2c", undefined, "ok"], // a 64x64 cursor: 16384 RGBA bytes and its CBOR framing
+    [hdr(0, 0x0004, 1, 32768), "s2c", undefined, "ok"], // protocol §1.1: control, server to client, 32768
+    [hdr(0, 0x0004, 1, 32769), "s2c", undefined, "too_large"],
     [hdr(3, 0x0301, 0, 65), "c2s", undefined, "too_large"],
     [hdr(1, 0x0100, 0, (8 << 20) + 1), "s2c", undefined, "too_large"],
     [hdr(0, 0x0001, 1, 32), "c2s", undefined, "flag_mismatch"],

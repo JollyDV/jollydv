@@ -29,7 +29,7 @@ const BULK = 32768 + 256;
 
 /** Core channels 0–5 (§1.1), indexed by id, with their max body per direction. */
 export const CHANNELS: readonly ({ name: string; c2s: number; s2c: number } | undefined)[] = [
-  { name: "control", c2s: 4096, s2c: 16384 },
+  { name: "control", c2s: 4096, s2c: 32768 },
   { name: "video", c2s: 0, s2c: 8 << 20 },
   { name: "tiles", c2s: 0, s2c: 1 << 20 },
   { name: "input", c2s: 64, s2c: 0 },

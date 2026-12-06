@@ -3,6 +3,14 @@
 All notable changes to JollyDV are listed here. To install it, see
 [docs/INSTALL.md](docs/INSTALL.md). To use it, see [docs/USER-GUIDE.md](docs/USER-GUIDE.md).
 
+## v0.2.0 (unreleased)
+
+### Web client
+
+- A 64x64 cursor, as HiDPI cursor scaling gives, no longer closes the page's connection with `too_large` and a
+  reconnect loop. The page now accepts control messages from the server up to the 32768 bytes the protocol allows
+  (#33).
+
 ## v0.2.0-beta.4 (unreleased)
 
 ### Upgrading
