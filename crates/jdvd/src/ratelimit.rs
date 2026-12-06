@@ -357,6 +357,8 @@ struct Live {
     /// The per-user key the attempt counts under.
     user: UserKey,
     source: Source,
+    /// From a trusted source: it takes no source's delayed slot.
+    trusted: bool,
     /// When a delayed attempt may proceed; the source's slot is taken until then.
     release: Option<Instant>,
 }
@@ -373,9 +375,19 @@ pub struct Limiter {
 }
 
 impl Limiter {
-    pub fn check_login(&mut self, user: &str, source: Source, now: Instant) -> Login {
+    /// A `/login` attempt for `user` from `source`. A `trusted` source isn't counted in the
+    /// per-source attempts, may hold several delayed attempts, and isn't delayed by the global
+    /// rule; the per-user rule applies to it as to any source, and its failures count.
+    pub fn check_login(
+        &mut self,
+        user: &str,
+        source: Source,
+        trusted: bool,
+        now: Instant,
+    ) -> Login {
         self.maybe_prune(now);
-        if let Some(attempts) = self.source_attempts.window(source) {
+        // A trusted source isn't counted: its attempts meet the per-user and global counts only.
+        if !trusted && let Some(attempts) = self.source_attempts.window(source) {
             if let Some(retry_after_s) = attempts.full(now, SOURCE_ATTEMPTS) {
                 return Login::Refused { retry_after_s };
             }
@@ -404,18 +416,18 @@ impl Limiter {
                 .filter(|&r| r > now)
                 .max();
             Some((now + grown(count)).max(last.unwrap_or(now) + DELAY))
-        } else if global {
+        } else if global && !trusted {
             Some(now + DELAY)
         } else {
             None
         };
 
-        if release.is_some() {
-            // At most one delayed attempt per source, across all users.
+        if release.is_some() && !trusted {
+            // At most one delayed attempt per untrusted source, across all users.
             let held = self
                 .live
                 .values()
-                .filter(|l| l.source == source)
+                .filter(|l| l.source == source && !l.trusted)
                 .filter_map(|l| l.release)
                 .find(|&r| r > now);
             if let Some(r) = held {
@@ -433,6 +445,7 @@ impl Limiter {
             Live {
                 user,
                 source,
+                trusted,
                 release,
             },
         );
@@ -531,7 +544,7 @@ mod tests {
     }
 
     fn fail(rl: &mut Limiter, user: &str, src: Source, now: Instant) {
-        let t = ticket(rl.check_login(user, src, now));
+        let t = ticket(rl.check_login(user, src, false, now));
         rl.finish(t, Outcome::Failure, now);
     }
 
@@ -553,23 +566,23 @@ mod tests {
             fail(&mut rl, "alice", v4(i), at(i as u64));
         }
         assert!(matches!(
-            rl.check_login("alice", v4(9), at(5)),
+            rl.check_login("alice", v4(9), false, at(5)),
             Login::Proceed(_)
         ));
         let mut rl = Limiter::default();
         for i in 0..5 {
             fail(&mut rl, "alice", v4(i), at(i as u64));
         }
-        let delayed = rl.check_login("alice", v4(9), at(5));
+        let delayed = rl.check_login("alice", v4(9), false, at(5));
         assert!(matches!(delayed, Login::Delay(_, d) if d == DELAY));
         assert!(matches!(
-            rl.check_login("bob", v4(8), at(5)),
+            rl.check_login("bob", v4(8), false, at(5)),
             Login::Proceed(_)
         ));
         rl.finish(ticket(delayed), Outcome::Abandoned, at(5));
         // The first failure leaves the minute at 60 s.
         assert!(matches!(
-            rl.check_login("alice", v4(7), at(60)),
+            rl.check_login("alice", v4(7), false, at(60)),
             Login::Proceed(_)
         ));
     }
@@ -579,12 +592,12 @@ mod tests {
         let (at, mut rl) = (clock(), Limiter::default());
         for i in 0..5 {
             assert!(matches!(
-                rl.check_login("alice", v4(i), at(0)),
+                rl.check_login("alice", v4(i), false, at(0)),
                 Login::Proceed(_)
             ));
         }
         assert!(matches!(
-            rl.check_login("alice", v4(9), at(0)),
+            rl.check_login("alice", v4(9), false, at(0)),
             Login::Delay(..)
         ));
     }
@@ -595,20 +608,20 @@ mod tests {
         for i in 0..5 {
             fail(&mut rl, "alice", v4(i), at(0));
         }
-        let a = rl.check_login("alice", v4(10), at(1));
+        let a = rl.check_login("alice", v4(10), false, at(1));
         assert!(matches!(a, Login::Delay(_, d) if d == Duration::from_secs(2)));
-        let b = rl.check_login("alice", v4(11), at(1));
+        let b = rl.check_login("alice", v4(11), false, at(1));
         assert!(matches!(b, Login::Delay(_, d) if d == Duration::from_secs(4)));
         // A second waiting attempt from v4(11) gets 429 until its slot frees at 5 s.
-        let refused = rl.check_login("alice", v4(11), at(2));
+        let refused = rl.check_login("alice", v4(11), false, at(2));
         assert_eq!(refused, Login::Refused { retry_after_s: 3 });
         // That 429 affects only that source: another source still queues, behind b (5 s).
-        let c = rl.check_login("alice", v4(12), at(2));
+        let c = rl.check_login("alice", v4(12), false, at(2));
         assert!(matches!(c, Login::Delay(_, d) if d == Duration::from_secs(5)));
         // Abandoned attempts give back their slot and leave the queue.
         rl.finish(ticket(b), Outcome::Abandoned, at(2));
         assert!(matches!(
-            rl.check_login("alice", v4(11), at(2)),
+            rl.check_login("alice", v4(11), false, at(2)),
             Login::Delay(..)
         ));
         rl.finish(ticket(a), Outcome::Abandoned, at(2));
@@ -618,19 +631,19 @@ mod tests {
     fn per_source_30_attempts_a_minute_then_429_with_retry_after() {
         let (at, mut rl) = (clock(), Limiter::default());
         for i in 0..30 {
-            let t = ticket(rl.check_login(&format!("u{i}"), v6(1), at(10)));
+            let t = ticket(rl.check_login(&format!("u{i}"), v6(1), false, at(10)));
             rl.finish(t, Outcome::Success, at(10));
         }
         assert_eq!(
-            rl.check_login("x", v6(1), at(20)),
+            rl.check_login("x", v6(1), false, at(20)),
             Login::Refused { retry_after_s: 50 }
         );
         assert!(matches!(
-            rl.check_login("x", v6(2), at(20)),
+            rl.check_login("x", v6(2), false, at(20)),
             Login::Proceed(_)
         ));
         assert!(matches!(
-            rl.check_login("x", v6(1), at(70)),
+            rl.check_login("x", v6(1), false, at(70)),
             Login::Proceed(_)
         ));
     }
@@ -642,24 +655,101 @@ mod tests {
             fail(&mut rl, &format!("u{i}"), v6_64th(i), at(0));
         }
         assert!(matches!(
-            rl.check_login("new", v4(1), at(1)),
+            rl.check_login("new", v4(1), false, at(1)),
             Login::Proceed(_)
         ));
         fail(&mut rl, "u299", v6_64th(299), at(1));
         for i in 0..20 {
-            let l = rl.check_login(&format!("n{i}"), v4(i), at(2));
+            let l = rl.check_login(&format!("n{i}"), v4(i), false, at(2));
             assert!(matches!(l, Login::Delay(_, d) if d == DELAY));
         }
         // One delayed attempt per source still holds in global mode.
         assert_eq!(
-            rl.check_login("other", v4(0), at(3)),
+            rl.check_login("other", v4(0), false, at(3)),
             Login::Refused { retry_after_s: 1 }
         );
         // The first 299 failures leave the minute at 60 s.
         assert!(matches!(
-            rl.check_login("late", v4(100), at(60)),
+            rl.check_login("late", v4(100), false, at(60)),
             Login::Proceed(_)
         ));
+    }
+
+    #[test]
+    fn forty_names_sign_in_from_one_trusted_source_within_a_minute() {
+        let (at, mut rl) = (clock(), Limiter::default());
+        for i in 0..40 {
+            let t = ticket(rl.check_login(&format!("u{i}"), v4(1), true, at(i)));
+            rl.finish(t, Outcome::Success, at(i));
+        }
+        assert_eq!(rl.source_attempts.len(), 0, "no key for the trusted source");
+        // The same address untrusted is counted as today: 30, then 429.
+        for i in 0..30 {
+            ticket(rl.check_login(&format!("v{i}"), v4(1), false, at(50)));
+        }
+        assert!(matches!(
+            rl.check_login("v", v4(1), false, at(50)),
+            Login::Refused { .. }
+        ));
+    }
+
+    #[test]
+    fn global_mode_neither_delays_nor_refuses_a_trusted_source() {
+        let (at, mut rl) = (clock(), Limiter::default());
+        for i in 0..300u16 {
+            fail(&mut rl, &format!("u{i}"), v6_64th(i), at(0));
+        }
+        assert!(matches!(
+            rl.check_login("a", v4(1), false, at(1)),
+            Login::Delay(..)
+        ));
+        assert!(matches!(
+            rl.check_login("b", v4(1), false, at(1)),
+            Login::Refused { .. }
+        ));
+        // The same address trusted: not delayed by the global rule.
+        assert!(matches!(
+            rl.check_login("c", v4(1), true, at(1)),
+            Login::Proceed(_)
+        ));
+        // Two attempts delayed by the per-user rule from one trusted source: both wait.
+        for _ in 0..5 {
+            fail(&mut rl, "alice", v4(9), at(1));
+        }
+        let d = rl.check_login("alice", v4(3), true, at(1));
+        assert!(matches!(d, Login::Delay(_, d) if d == DELAY));
+        let d = rl.check_login("alice", v4(3), true, at(1));
+        assert!(matches!(d, Login::Delay(_, d) if d == 2 * DELAY));
+        // They take no delayed slot from the same address untrusted.
+        let d = rl.check_login("z", v4(3), false, at(1));
+        assert!(matches!(d, Login::Delay(_, d) if d == DELAY));
+    }
+
+    #[test]
+    fn the_per_user_rule_still_applies_to_a_trusted_source() {
+        let (at, mut rl) = (clock(), Limiter::default());
+        // Its failures count towards the per-user rule, and the global count.
+        for i in 0..5 {
+            let t = ticket(rl.check_login("alice", v4(1), true, at(i)));
+            rl.finish(t, Outcome::Failure, at(i));
+        }
+        assert_eq!(rl.global_failures.0.len(), 5);
+        let a = rl.check_login("alice", v4(1), true, at(5));
+        assert!(matches!(a, Login::Delay(_, d) if d == DELAY));
+        let b = rl.check_login("alice", v4(1), true, at(5));
+        assert!(matches!(b, Login::Delay(_, d) if d == 2 * DELAY));
+        let c = rl.check_login("alice", v4(2), false, at(5));
+        assert!(matches!(c, Login::Delay(_, d) if d == 3 * DELAY));
+        for t in [a, b, c] {
+            rl.finish(ticket(t), Outcome::Abandoned, at(5));
+        }
+        // Past the 10th failure since a success the growing delay applies to it too.
+        for i in 5..10 {
+            let t = ticket(rl.check_login("alice", v4(1), true, at(100 + i)));
+            rl.finish(t, Outcome::Failure, at(100 + i));
+        }
+        let d = rl.check_login("alice", v4(1), true, at(120));
+        assert!(matches!(d, Login::Delay(_, d) if d == grown(10)));
     }
 
     #[test]
@@ -774,13 +864,13 @@ mod tests {
         }
         // The attempts map too.
         for src in (0..1024).map(v6_64th).chain((1..=256).map(|n| v6_in(n, 0))) {
-            let t = ticket(rl.check_login("u", src, at(0)));
+            let t = ticket(rl.check_login("u", src, false, at(0)));
             rl.finish(t, Outcome::Success, at(0));
         }
         assert_eq!(rl.source_attempts.len(), 1280);
         for _ in 0..1000 {
             assert_eq!(rl.check_conn(TLS, v6_in(999, 0), false, at(0)), Ok(()));
-            let t = ticket(rl.check_login("u", v6_in(999, 0), at(0)));
+            let t = ticket(rl.check_login("u", v6_in(999, 0), false, at(0)));
             rl.finish(t, Outcome::Success, at(0));
         }
     }
@@ -815,7 +905,7 @@ mod tests {
                 for kind in [Conn::TlsHandshake, Conn::WsUpgrade] {
                     let _ = rl.check_conn(kind, src, false, at(0));
                 }
-                if let Login::Proceed(t) = rl.check_login("u", src, at(0)) {
+                if let Login::Proceed(t) = rl.check_login("u", src, false, at(0)) {
                     rl.finish(t, Outcome::Success, at(0));
                 }
             }
@@ -979,7 +1069,7 @@ mod tests {
     /// `n` names each sign in once, successfully, at `now`, each from its own /64.
     fn fill_names(rl: &mut Limiter, n: u16, now: Instant) {
         for i in 0..n {
-            let t = ticket(rl.check_login(&format!("f{i}"), v6_64th(i), now));
+            let t = ticket(rl.check_login(&format!("f{i}"), v6_64th(i), false, now));
             rl.finish(t, Outcome::Success, now);
         }
     }
@@ -1006,9 +1096,9 @@ mod tests {
         for i in 0..5 {
             fail(&mut rl, "f0", v4(i), at(1));
         }
-        delayed(rl.check_login("f0", v4(10), at(1)), DELAY);
+        delayed(rl.check_login("f0", v4(10), false, at(1)), DELAY);
         assert!(matches!(
-            rl.check_login("f1", v4(11), at(1)),
+            rl.check_login("f1", v4(11), false, at(1)),
             Login::Proceed(_)
         ));
     }
@@ -1024,7 +1114,7 @@ mod tests {
         // Each from a free source: queued 2 s apart, never refused.
         for i in 0..10u8 {
             let by = DELAY * (u32::from(i) + 1);
-            delayed(rl.check_login("new", v4(10 + i), at(1)), by);
+            delayed(rl.check_login("new", v4(10 + i), false, at(1)), by);
         }
     }
 
@@ -1034,11 +1124,11 @@ mod tests {
         fill_names(&mut rl, 1024, at(0));
         for i in 0..5 {
             assert!(matches!(
-                rl.check_login("new", v4(i), at(1)),
+                rl.check_login("new", v4(i), false, at(1)),
                 Login::Proceed(_)
             ));
         }
-        delayed(rl.check_login("new", v4(9), at(1)), DELAY);
+        delayed(rl.check_login("new", v4(9), false, at(1)), DELAY);
     }
 
     #[test]
@@ -1054,16 +1144,16 @@ mod tests {
             fail(&mut rl, &format!("o{i}"), v4(100 + i), at(1));
         }
         assert!(own_key(&rl, "alice"));
-        let t = rl.check_login("alice", v4(4), at(1));
+        let t = rl.check_login("alice", v4(4), false, at(1));
         assert!(matches!(t, Login::Proceed(_)));
         rl.finish(ticket(t), Outcome::Failure, at(1));
-        delayed(rl.check_login("alice", v4(5), at(1)), DELAY);
+        delayed(rl.check_login("alice", v4(5), false, at(1)), DELAY);
     }
 
     #[test]
     fn a_failure_in_flight_across_a_prune_still_counts() {
         let (at, mut rl) = (clock(), Limiter::default());
-        let t = ticket(rl.check_login("alice", v4(0), at(0)));
+        let t = ticket(rl.check_login("alice", v4(0), false, at(0)));
         // The prune at 61 s keeps alice's key, empty but held by the attempt.
         rl.check_conn(TLS, v4(9), false, at(61)).unwrap();
         assert!(own_key(&rl, "alice"));
@@ -1071,7 +1161,7 @@ mod tests {
         for i in 1..5 {
             fail(&mut rl, "alice", v4(i), at(61));
         }
-        delayed(rl.check_login("alice", v4(5), at(61)), DELAY);
+        delayed(rl.check_login("alice", v4(5), false, at(61)), DELAY);
     }
 
     /// The `n`th /48 of the documentation prefix 3fff::/20.
@@ -1106,7 +1196,7 @@ mod tests {
     fn from_ten_failures_the_delay_doubles_to_30s_whatever_the_minute_holds() {
         let (at, mut rl) = (clock(), Limiter::default());
         failures(&mut rl, "alice", 9, at(0));
-        let t = delayed(rl.check_login("alice", v4(0), at(0)), DELAY);
+        let t = delayed(rl.check_login("alice", v4(0), false, at(0)), DELAY);
         rl.finish(t, Outcome::Failure, at(0));
         // Counts 10 to 20, each a minute after the last failure, so the minute holds none.
         for (k, s) in [4, 8, 16, 30, 30, 30, 30, 30, 30, 30, 30]
@@ -1115,14 +1205,14 @@ mod tests {
         {
             let now = at(61 * (k as u64 + 1));
             let t = delayed(
-                rl.check_login("alice", v4(k as u8 + 1), now),
+                rl.check_login("alice", v4(k as u8 + 1), false, now),
                 Duration::from_secs(s),
             );
             rl.finish(t, Outcome::Failure, now);
         }
         // Another user is unaffected.
         assert!(matches!(
-            rl.check_login("bob", v4(50), at(700)),
+            rl.check_login("bob", v4(50), false, at(700)),
             Login::Proceed(_)
         ));
     }
@@ -1132,12 +1222,12 @@ mod tests {
         let (at, mut rl) = (clock(), Limiter::default());
         failures(&mut rl, "alice", 13, at(0));
         for i in 0..63 {
-            match rl.check_login("alice", v4(100 + i), at(61)) {
+            match rl.check_login("alice", v4(100 + i), false, at(61)) {
                 Login::Delay(_, d) => assert!(d >= GROWTH_CAP),
                 l => panic!("{l:?}"),
             }
         }
-        match rl.check_login("alice", v4(200), at(61)) {
+        match rl.check_login("alice", v4(200), false, at(61)) {
             Login::Delay(_, d) => assert!(d >= GROWTH_CAP && d <= GROWTH_CAP + DELAY * 63),
             l => panic!("{l:?}"),
         }
@@ -1147,13 +1237,13 @@ mod tests {
     fn a_success_restores_the_five_a_minute_rule() {
         let (at, mut rl) = (clock(), Limiter::default());
         failures(&mut rl, "alice", 13, at(0));
-        let t = delayed(rl.check_login("alice", v4(0), at(0)), GROWTH_CAP);
+        let t = delayed(rl.check_login("alice", v4(0), false, at(0)), GROWTH_CAP);
         rl.finish(t, Outcome::Success, at(30));
         // The minute still holds 5 failures: today's 2 s.
-        let t = delayed(rl.check_login("alice", v4(1), at(30)), DELAY);
+        let t = delayed(rl.check_login("alice", v4(1), false, at(30)), DELAY);
         rl.finish(t, Outcome::Abandoned, at(30));
         assert!(matches!(
-            rl.check_login("alice", v4(2), at(61)),
+            rl.check_login("alice", v4(2), false, at(61)),
             Login::Proceed(_)
         ));
     }
@@ -1162,10 +1252,10 @@ mod tests {
     fn an_abandoned_attempt_does_not_count() {
         let (at, mut rl) = (clock(), Limiter::default());
         failures(&mut rl, "alice", 9, at(0));
-        let t = delayed(rl.check_login("alice", v4(0), at(0)), DELAY);
+        let t = delayed(rl.check_login("alice", v4(0), false, at(0)), DELAY);
         rl.finish(t, Outcome::Abandoned, at(0));
         assert!(matches!(
-            rl.check_login("alice", v4(1), at(61)),
+            rl.check_login("alice", v4(1), false, at(61)),
             Login::Proceed(_)
         ));
     }
@@ -1174,10 +1264,10 @@ mod tests {
     fn fifteen_quiet_minutes_forget_the_count() {
         let (at, mut rl) = (clock(), Limiter::default());
         failures(&mut rl, "alice", 13, at(0));
-        let t = delayed(rl.check_login("alice", v4(0), at(840)), GROWTH_CAP);
+        let t = delayed(rl.check_login("alice", v4(0), false, at(840)), GROWTH_CAP);
         rl.finish(t, Outcome::Abandoned, at(840));
         assert!(matches!(
-            rl.check_login("alice", v4(1), at(900)),
+            rl.check_login("alice", v4(1), false, at(900)),
             Login::Proceed(_)
         ));
         assert_eq!(

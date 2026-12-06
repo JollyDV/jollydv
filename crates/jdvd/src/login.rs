@@ -234,7 +234,8 @@ impl Router {
     /// typed, is the audit line's.
     #[allow(clippy::result_large_err)] // the Err is the response, sent at once
     pub(crate) async fn admit(&self, key: &str, user: &str, peer: IpAddr) -> Result<Held, Resp> {
-        let (ticket, delay) = match lock(&self.limiter).check_login(key, peer.into(), now()) {
+        let (ticket, delay) = match lock(&self.limiter).check_login(key, peer.into(), false, now())
+        {
             Login::Refused { retry_after_s } => {
                 let (from, user) = (peer.to_canonical(), user_field(user));
                 log::warn!(target: AUDIT, "sign-in refused from={from} retry_after_s={retry_after_s} user={user}");
