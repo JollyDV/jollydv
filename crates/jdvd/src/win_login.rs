@@ -424,6 +424,8 @@ mod tests {
             allow_root: false,
             #[cfg(unix)]
             account_of: crate::login::account_of,
+            #[cfg(unix)]
+            allowed: crate::login::ordinary_accounts(),
         };
         let policy = Arc::new(FakePolicy::new(lockout, [], []));
         let host = "WIN-HOST".to_owned();

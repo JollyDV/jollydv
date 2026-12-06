@@ -665,6 +665,8 @@ async fn serve_with<P: Platform>(
             allow_root: cfg.allow_root,
             #[cfg(unix)]
             account_of: cfg.account_of,
+            #[cfg(unix)]
+            allowed: crate::login::ordinary_accounts(),
         },
         limits,
         kills: Mutex::default(),
@@ -812,6 +814,8 @@ impl Shared<Unsupported> {
                 allow_root: false,
                 #[cfg(unix)]
                 account_of: crate::login::account_of,
+                #[cfg(unix)]
+                allowed: crate::login::ordinary_accounts(),
             },
             limits: Arc::default(),
             kills: Mutex::default(),
@@ -3219,6 +3223,8 @@ pub(crate) mod tests {
                 allow_root: false,
                 #[cfg(unix)]
                 account_of: crate::login::account_of,
+                #[cfg(unix)]
+                allowed: crate::login::ordinary_accounts(),
             },
             limits: Arc::default(),
             kills: Mutex::default(),

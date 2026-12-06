@@ -113,6 +113,18 @@ impl Drop for Held {
     }
 }
 
+/// Whether an account other than root may sign in, asked with its passwd entry's name and uid: its groups and
+/// the first ordinary uid (`jdv_platform_linux::accounts`). An error is a refusal. Root is under `--allow-root` alone.
+#[cfg(unix)]
+pub type Allowed = Arc<dyn Fn(&str, u32) -> io::Result<bool> + Send + Sync>;
+
+/// The allow-list with no group rule: every account at or above the system's first ordinary uid, read once here.
+#[cfg(unix)]
+pub fn ordinary_accounts() -> Allowed {
+    let min = jdv_platform_linux::accounts::system_uid_min();
+    Arc::new(move |_, uid| Ok(uid >= min))
+}
+
 /// The limiter is shared with the connection limits of the listener.
 pub struct Router {
     pub pam: Pam,
@@ -127,6 +139,9 @@ pub struct Router {
     /// [`account_of`] in jdvd; a fake in tests.
     #[cfg(unix)]
     pub account_of: fn(&str) -> io::Result<(String, u32)>,
+    /// Who may sign in besides root ([`Allowed`]); asked on the blocking pool, after [`account_of`].
+    #[cfg(unix)]
+    pub allowed: Allowed,
 }
 
 impl Router {
@@ -190,9 +205,11 @@ impl Router {
             self.allow_root,
             self.account_of,
         );
+        let allowed = Arc::clone(&self.allowed);
         // PAM_RHOST, in canonical form as the audit lines have it.
         let rhost = from.to_string();
-        // `Some((entry's name, root))` once PAM accepts. Any uid-0 name is root; a failed lookup
+        // `Some((entry's name, root))` once PAM accepts. Any uid-0 name is root, under
+        // `--allow-root` alone; any other account must pass the allow-list. A failed lookup
         // fails closed, as does an entry whose own name looks up to another (`Alice` finding a
         // case-blind directory's entry behind the local `alice`'s). Every name runs one
         // PAM transaction, under the entry's name as the session's is, a refused one under
@@ -201,7 +218,10 @@ impl Router {
             let entry = account_of(&name)
                 .ok()
                 .filter(|e| account_of(&e.0).is_ok_and(|own| own == *e))
-                .filter(|&(_, uid)| uid != 0 || allow_root);
+                .filter(|(account, uid)| match uid {
+                    0 => allow_root,
+                    _ => allowed(account, *uid).unwrap_or(false),
+                });
             let asked = entry.as_ref().map_or(NO_ACCOUNT, |e| &e.0);
             let accepted = pam.authenticate_from(asked, password, &rhost).is_ok();
             let ok = entry.filter(|_| accepted);
@@ -339,7 +359,20 @@ mod tests {
             "nouid" => Err(io::ErrorKind::NotFound.into()),
             "Alice" => Ok(("alice".to_owned(), 5000)),
             "Bob" | "bob" => Ok(("bob".to_owned(), 1001)),
+            "daemon" => Ok((name.to_owned(), 2)),
+            "Outsider" => Ok(("outsider".to_owned(), 1000)),
             _ => Ok((name.to_owned(), 1000)),
+        }
+    }
+
+    /// The allow-list, asked with the passwd entry's name (`Outsider` finds `outsider`): `outsider` is in no allowed
+    /// group, nor is root, which `--allow-root` alone governs; `broken`'s group lookup fails; a uid below 1000 is
+    /// below the first ordinary uid.
+    fn fake_allowed(name: &str, uid: u32) -> io::Result<bool> {
+        match name {
+            "outsider" | "root" | "toor" => Ok(false),
+            "broken" => Err(io::Error::other("lookup failed")),
+            _ => Ok(uid >= 1000),
         }
     }
 
@@ -358,6 +391,7 @@ mod tests {
             trusted: Default::default(),
             allow_root,
             account_of: fake_account,
+            allowed: Arc::new(fake_allowed),
         };
         (r, pam)
     }
@@ -632,6 +666,38 @@ mod tests {
         let lines = crate::log::capture::take();
         assert!(lines[0].ends_with(r#" user="Alice""#), "{lines:?}");
         assert!(lines[1].ends_with(r#" user="Bob""#), "{lines:?}");
+    }
+
+    /// An account outside the allowed groups, one below the first ordinary uid and one whose lookup fails each
+    /// take the reserved name's path: a wrong password's answer on the same step, and PAM sees only the reserved
+    /// name, even a PAM that accepts every name. A member signs in.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn an_account_the_allow_list_refuses_takes_the_reserved_name() {
+        let res = login(&router(), "alice", "x", 1).await;
+        let want = (res.status(), res.headers().clone(), res.into_body());
+        let (r, pam) = router_on(false, TestPam(Mutex::default(), true, Mutex::default()));
+        for u in ["outsider", "Outsider", "daemon", "broken"] {
+            let t = T::now();
+            let res = login(&r, u, "pw", 1).await;
+            assert!(t.elapsed() >= PAD && t.elapsed() < PAD * 2, "{u}");
+            let got = (res.status(), res.headers().clone(), res.into_body());
+            assert_eq!(got, want, "{u}");
+            assert_eq!(pam.take(), [NO_ACCOUNT], "{u}");
+        }
+        assert_eq!(lock(&r.tokens).len(), 0, "no token issued");
+        assert_eq!(login(&r, "alice", "pw", 2).await.status(), 200);
+        assert_eq!(pam.take(), ["alice"]);
+    }
+
+    /// The allow-list without a group rule lets an account in at the system's first ordinary uid, and not below.
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_accounts_start_at_the_first_ordinary_uid() {
+        let min = jdv_platform_linux::accounts::system_uid_min();
+        let allowed = ordinary_accounts();
+        assert!(allowed("anyone", min).unwrap());
+        assert!(!allowed("anyone", min - 1).unwrap());
     }
 
     /// PAM held past the first step moves a real account's failure and a name
