@@ -303,6 +303,52 @@ fn the_listen_check_exposes_only_with_the_operators_word_and_restores_the_defaul
     assert_eq!(stdout, format!("1:{why}\n{restored}"), "{log}");
 }
 
+/// What `check_trusted_source` meets, as `name:body` fakes: a jdvd that follows the defaults file `./jdvd` and
+/// answers each `/login` 200, or 429 past 30 since its start unless the file names a trusted source; `$BAD` makes it
+/// count a trusted source too, `$OPEN` never refuse.
+const TRUSTED_FAKES: &str = r#"id:
+useradd:
+chpasswd:cat >/dev/null
+usermod:
+jdv:
+ss:echo "LISTEN 0 128 127.0.0.1:8443 0.0.0.0:*"
+systemctl:[ "$1" != restart ] || rm -f n
+curl:cat >/dev/null; n=$(($(cat n 2>/dev/null || echo 0) + 1)); echo $n >n; if { grep -q -e --trusted-source jdvd && [ -z "$BAD" ]; } || [ -n "$OPEN" ] || [ $n -le 30 ]; then echo 200; else echo 429; fi"#;
+
+/// The trusted-source check: forty sign-ins all 200 with loopback trusted, at least one 429 with the shipped
+/// defaults, which are back at the end, and the test user locked again.
+#[test]
+fn the_trusted_source_check_counts_forty_sign_ins_each_way_and_restores_the_defaults() {
+    let run = |envs: &[(&str, &str)]| {
+        let t = TempDir::new();
+        for (name, body) in TRUSTED_FAKES.lines().map(|l| l.split_once(':').unwrap()) {
+            fake_tool(&t, name, body);
+        }
+        let body = "defaults=$PWD/jdvd; sleep() { :; }; echo 'JDVD_OPTS=\"\"' >jdvd\n\
+                    check_trusted_source; echo \"$?:$why\"; cat jdvd";
+        let stdout = sourced(&t, body, envs);
+        let log = fs::read_to_string(t.path().join("calls.log")).unwrap();
+        (stdout, log)
+    };
+    let restored = "JDVD_OPTS=\"\"\n";
+    let (stdout, log) = run(&[]);
+    assert_eq!(stdout, format!("0:\n{restored}"), "{log}");
+    assert_eq!(log.matches("curl ").count(), 80, "{log}");
+    assert_eq!(
+        log.matches("systemctl restart jdvd.service").count(),
+        2,
+        "{log}"
+    );
+    assert!(log.contains("usermod --lock"), "{log}");
+    let (stdout, log) = run(&[("BAD", "1")]);
+    let why = "with loopback trusted, 40 sign-ins were answered: 30 200 10 429";
+    assert_eq!(stdout, format!("1:{why}\n{restored}"), "{log}");
+    assert!(log.contains("usermod --lock"), "{log}");
+    let (stdout, _) = run(&[("OPEN", "1")]);
+    let why = "with the shipped defaults, 40 sign-ins were answered: 40 200";
+    assert_eq!(stdout, format!("1:{why}\n{restored}"));
+}
+
 #[test]
 fn both_scripts_parse() {
     for name in ["run-install-test.sh", "test-install.sh"] {

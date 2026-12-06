@@ -2,7 +2,8 @@
 # test-install.sh <deb> <data dir>: the package's install test, run as root in the systemd container that
 # run-install-test.sh starts, where no recommends are installed, so no sound server. <data dir> holds copies of
 # the crate's data files (pam.d/jdv, jdv-dummy.conf). It runs the package's checks 1-8 in order, the `listen` check
-# after check 3, and the audio checks 9-11 (9, the session, between 5 and 6: the reconfigure needs it closed),
+# after check 3, the `trusted-source` check after check 5, and the audio checks 9-11 (9, the session, between 5 and
+# 6: the reconfigure needs it closed),
 # prints `INSTALL <check> PASS|FAIL <why>` for each in that order, and exits 1 on any FAIL.
 set -uo pipefail
 
@@ -246,6 +247,51 @@ check_login() {
     lock_user && return "$r"
 }
 
+# Prints the HTTP code of each of $1 sign-ins of $user with the password $2, one a line (000: no answer).
+sign_ins() {
+    for _ in $(seq "$1"); do
+        printf '{"user":"%s","password":"%s"}' "$user" "$2" |
+            curl -ksS -o /dev/null -w '%{http_code}\n' -H 'Origin: https://127.0.0.1:8443' \
+                -H 'Content-Type: application/json' --data-binary @- https://127.0.0.1:8443/login 2>/dev/null || :
+    done
+}
+
+# Forty sign-ins of $user within a minute from this host's loopback address: with loopback a trusted source each is
+# answered 200; with the shipped defaults at least one is 429 (30 a minute a source). The shipped defaults are back
+# at the end, whatever happened, and a minute passes, so the next checks' sign-ins aren't counted with these.
+check_trusted_source() {
+    local pw keep codes r
+    pw=$(LC_ALL=C tr -dc 'A-Za-z0-9' < <(head -c 1024 /dev/urandom))
+    pw=${pw:0:24}
+    [ ${#pw} = 24 ] || fail "no 24-character password" || return
+    id "$user" >/dev/null 2>&1 || useradd -m -s /usr/sbin/nologin "$user" || fail "useradd failed" || return
+    echo "$user:$pw" | chpasswd || fail "chpasswd failed" || return
+    usermod --expiredate '' "$user" || fail "unexpiring $user failed" || return
+    keep=$(mktemp) && cp -p "$defaults" "$keep" || fail "copying $defaults failed" || return
+    restart_with "--trusted-source 127.0.0.1" && { ready || fail "jdvd isn't ready with --trusted-source"; } &&
+        codes=$(sign_ins 40 "$pw" | sort | uniq -c | xargs) &&
+        { [ "$codes" = "40 200" ] || fail "with loopback trusted, 40 sign-ins were answered: $codes"; }
+    r=$?
+    # An earlier failure's reason is kept.
+    if ! { cp -p "$keep" "$defaults" && rm -f "$keep"; }; then
+        fail "${why:-restoring $defaults failed}"
+        r=1
+    fi
+    systemctl reset-failed "$unit" >/dev/null 2>&1
+    systemctl restart "$unit" >/dev/null 2>&1
+    if [ "$r" = 0 ]; then
+        if ready; then
+            codes=$(sign_ins 40 "$pw" | sort | uniq -c | xargs)
+            grep -qw 429 <<<"$codes" || fail "with the shipped defaults, 40 sign-ins were answered: $codes"
+        else
+            fail "jdvd isn't ready again on the shipped defaults"
+        fi
+        r=$?
+    fi
+    sleep 61 # a new minute for the next checks' sign-ins
+    lock_user && return "$r"
+}
+
 # A client for spec/protocol.md §3 steps 2 to 4, with the token in $log: `auth`, `hello` and `session_select` over
 # /ws, each `clock` echoed, until `layout` says the session is up. Otherwise it says on stderr why it gave up.
 attach() {
@@ -418,6 +464,8 @@ check_page
 report 4-app-page $?
 check_login
 report 5-login $?
+check_trusted_source
+report trusted-source $?
 check_session # check 9: run here, since the reconfigure needs its session closed, and reported in its place
 s=$? s_why=$why why=
 [ "$s" = 0 ] || journalctl -u jdvd.service -b --no-pager -n 60 >&2 || true
