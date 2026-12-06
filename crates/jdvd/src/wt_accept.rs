@@ -38,7 +38,7 @@ pub fn decide(
     {
         return Decision::Refuse(Refused::Rate);
     }
-    match limits.admit(src.into()) {
+    match limits.admit(src.into(), false) {
         Admit::Accepted { id, evicted } => Decision::Admit { id, evicted },
         Admit::Refused => Decision::Refuse(Refused::Slots),
     }
@@ -64,7 +64,7 @@ mod tests {
     /// A connection admitted as the TCP accept loop admits it: its rate, then a slot.
     fn tcp(rl: &mut Limiter, l: &mut Limits, src: IpAddr, now: Instant) -> u64 {
         rl.check_conn(Conn::TlsHandshake, src.into(), now).unwrap();
-        match l.admit(src.into()) {
+        match l.admit(src.into(), false) {
             Admit::Accepted { id, .. } => id,
             Admit::Refused => panic!("refused"),
         }
@@ -153,7 +153,7 @@ mod tests {
             decide(true, ip(1), &mut rl, &mut l, now),
             Decision::Refuse(Refused::Slots)
         );
-        assert_eq!(l.admit(ip(1).into()), Admit::Refused);
+        assert_eq!(l.admit(ip(1).into(), false), Admit::Refused);
         admitted(decide(true, ip(2), &mut rl, &mut l, now));
     }
 

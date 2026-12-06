@@ -466,7 +466,7 @@ mod tests {
         until(|| f.held() == (0, 0)).await;
         assert_eq!(f.gone(), 0);
         // Another holder's slot is untouched when that handler ends.
-        lock(&f.sh.limits).admit(ip(1));
+        lock(&f.sh.limits).admit(ip(1), false);
         a.close(0u32.into(), b"");
         until(|| f.gone() == 1).await;
         assert_eq!(f.held(), (1, 0));
@@ -516,9 +516,9 @@ mod tests {
         let f = Fx::start(false).await;
         let first = f.connect(&f.client).await.unwrap();
         // Loopback holds the first and one more, 62 sources one each: the pool is full.
-        lock(&f.sh.limits).admit(LOOPBACK.into());
+        lock(&f.sh.limits).admit(LOOPBACK.into(), false);
         for n in 0..62 {
-            lock(&f.sh.limits).admit(ip(n));
+            lock(&f.sh.limits).admit(ip(n), false);
         }
         // A QUIC attempt from another source evicts the largest holder's oldest: the first.
         let other = client(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), [f.hash.clone()]);

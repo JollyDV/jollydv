@@ -760,7 +760,7 @@ async fn accept_tcp<P: Platform>(listener: TcpListener, sh: Arc<Shared<P>>, acce
             lock(refusals).add(Refused::Rate, Via::Tcp, peer.ip());
             continue; // dropping `tcp` closes it
         }
-        let admit = lock(&sh.limits).admit(peer.ip().into());
+        let admit = lock(&sh.limits).admit(peer.ip().into(), false);
         let Admit::Accepted { id, evicted } = admit else {
             lock(refusals).add(Refused::Slots, Via::Tcp, peer.ip());
             continue; // refused: dropping `tcp` closes it
