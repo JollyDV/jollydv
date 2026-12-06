@@ -763,6 +763,10 @@ it against a pinned SHA-256 hash and places it as `%ProgramFiles%\JollyDV\openh2
 **The Windows preview streams H.264 only**, so without OpenH264 it has no video codec and a browser gets no picture;
 there is no VP9 on Windows in this release. A failed download leaves H.264 off and the install successful. JollyDV never bundles OpenH264; the zip holds Cisco's licence text in its `licenses` folder.
 
+Windows checks the download's HTTPS certificate itself. If the root certificate authority of Cisco's chain isn't yet
+among the machine's trusted roots, Windows' automatic root certificate update can add it there, as it can for any
+HTTPS download. Uninstalling JollyDV doesn't remove that certificate.
+
 OpenH264 Video Codec provided by Cisco Systems, Inc.
 
 Two warnings, as on Linux:
