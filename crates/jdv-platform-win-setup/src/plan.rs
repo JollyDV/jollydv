@@ -25,11 +25,16 @@ pub const MANIFEST_NAME: &str = "setup-manifest.txt";
 pub const KEPT_MARKER_NAME: &str = "setup-kept.txt";
 pub const KEPT_MARKER_HEADER: &str = "jdv-setup-kept\t1";
 
+/// This build's commit, as the build's `JDV_SHA` gives it, else `unknown`: what the manifest records with the version.
+pub const BUILD_COMMIT: &str = match option_env!("JDV_SHA") {
+    Some(sha) => sha,
+    None => "unknown",
+};
+
 /// The marker's text: the first line, then this build's version and commit, tab-separated.
 pub fn kept_marker_text() -> String {
-    let commit = option_env!("JDV_SHA").unwrap_or("unknown");
     format!(
-        "{KEPT_MARKER_HEADER}\n{}\t{commit}\n",
+        "{KEPT_MARKER_HEADER}\n{}\t{BUILD_COMMIT}\n",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -54,8 +59,9 @@ pub const OPENH264_PIN: &str = "2076cb5675ec6c1a4c70e7a2a322552f547b6eeed649d6df
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub source: String,
-    /// The build being installed: `jdv-setup`'s own version.
+    /// The build being installed: `jdv-setup`'s own version and commit ([`BUILD_COMMIT`]).
     pub version: String,
+    pub commit: String,
     /// The OpenH264 answer: `-OpenH264`, else the recorded answer, else the question's.
     pub openh264: bool,
     /// `-RemoteAddress`; `None` is refused on a first install and is the recorded value on an upgrade.
@@ -338,7 +344,7 @@ pub fn install(obs: &Observed, opts: &Options) -> Result<Vec<Step>, Refusal> {
         Step::CreateService { command_line: command_line(&install_dir, &data_dir, &tokens, trust) },
         Step::SetServiceSid,
         Step::AddRule { program: join(&install_dir, "jdvd.exe"), scope },
-        Step::WriteUninstallKey { version: opts.version.clone(), install_dir },
+        Step::WriteUninstallKey { version: opts.version.clone(), commit: opts.commit.clone(), install_dir },
         Step::StartService,
     ]);
     Ok(steps)
@@ -440,10 +446,10 @@ pub fn upgrade_from(obs: &Observed, manifest: &Manifest, opts: &Options, past: &
         }
     }
     // What the manifest records: the last record of each kind.
-    let (mut was_version, mut was_args, mut was_scope, mut was_h264, mut was_trust, mut was_pin) = (None, "", None, None, false, None);
+    let (mut was_build, mut was_args, mut was_scope, mut was_h264, mut was_trust, mut was_pin) = (None, "", None, None, false, None);
     for r in &manifest.records {
         match r {
-            Record::Build { version, .. } => was_version = Some(version.as_str()),
+            Record::Build { version, commit } => was_build = Some((version.as_str(), commit.as_str())),
             Record::JdvdArgs(s) => was_args = s,
             Record::RemoteAddress(s) => was_scope = Some(s.as_str()),
             Record::OpenH264 { on, sha256 } => was_h264 = Some((*on, sha256.as_deref())),
@@ -473,7 +479,10 @@ pub fn upgrade_from(obs: &Observed, manifest: &Manifest, opts: &Options, past: &
         .filter(|s| !(trust && matches!(s, Step::RemoveTrust { thumbprint } if thumbprint == SIGNER_THUMBPRINT)))
         .partition(|s| matches!(s, Step::RemoveTrust { .. }));
     let redo = redo || !(certs.is_empty() && driver.is_empty()); // leftovers the gates let go: a run; none: nothing to change
-    let is_upgrade = was_version != Some(opts.version.as_str()) || repin;
+    // #13: dev builds share a version, so the build is its version and its commit. A build without `JDV_SHA`
+    // records `unknown`, compared as any commit: over a known commit it writes the files again, and over
+    // `unknown` with the same version it is the same build, so running the same installer again stays a reconfigure.
+    let is_upgrade = was_build != Some((opts.version.as_str(), opts.commit.as_str())) || repin;
     let install_dir = join(&obs.program_files_dir, INSTALL_DIR_NAME);
     let data_dir = join(&obs.program_data_dir, DATA_DIR_NAME);
     let (target, manifest_path) = (join(&install_dir, "openh264.dll"), join(&install_dir, MANIFEST_NAME));
@@ -523,7 +532,7 @@ pub fn upgrade_from(obs: &Observed, manifest: &Manifest, opts: &Options, past: &
         Step::ReconfigureService { command_line: command_line(&install_dir, &data_dir, &tokens, trust) },
         Step::SetServiceSid,
         Step::UpdateRule { scope },
-        Step::WriteUninstallKey { version: opts.version.clone(), install_dir },
+        Step::WriteUninstallKey { version: opts.version.clone(), commit: opts.commit.clone(), install_dir },
         Step::StartService,
     ]);
     Ok(steps)
@@ -781,7 +790,7 @@ fn apply(sys: &mut dyn System, step: &Step, m: &mut Manifest, disk: Option<&str>
         Step::DeleteService => sys.delete_service(), Step::RemoveRule => done(sys.remove_rule()),
         Step::AddRule { program, scope } => done(sys.add_rule(program, scope)),
         Step::UpdateRule { scope } => done(sys.update_rule(scope)),
-        Step::WriteUninstallKey { version, install_dir } => done(sys.write_uninstall_key(version, install_dir)),
+        Step::WriteUninstallKey { version, commit, install_dir } => done(sys.write_uninstall_key(version, commit, install_dir)),
         Step::DeleteUninstallKey => done(sys.delete_uninstall_key()),
         Step::DeleteManifest { path } => done(sys.delete_manifest(path)),
         // What stays is recorded and nothing else, the directory that holds the manifest with it, so
@@ -849,11 +858,11 @@ fn record(step: &Step, m: &mut Manifest) {
             put(r, Record::Rule(RULE_NAME.into()));
             put(r, Record::RemoteAddress(match scope { Scope::Any => "Any".into(), Scope::List(items) => items.join(",") }));
         }
-        Step::WriteUninstallKey { version, .. } => {
+        Step::WriteUninstallKey { version, commit, .. } => {
             if !r.iter().any(|x| matches!(x, Record::OpenH264 { .. })) { put(r, off()); }
             if !r.iter().any(|x| matches!(x, Record::Vdd { .. })) { put(r, Record::Vdd { trust: false, catalog_sha256: None }); }
             put(r, Record::Key(UNINSTALL_KEY_NAME.into()));
-            put(r, Record::Build { version: version.clone(), commit: option_env!("JDV_SHA").unwrap_or("unknown").into() });
+            put(r, Record::Build { version: version.clone(), commit: commit.clone() });
         }
         Step::DeleteFile { path } if path.to_ascii_lowercase().ends_with(r"\openh264.dll") => put(r, off()),
         Step::DeleteFile { path } | Step::RemoveDir { path } | Step::RemoveTree { path } => r.retain(|x| !matches!(x, Record::File(p) | Record::Dir(p) if under(p, path))),

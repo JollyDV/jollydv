@@ -32,7 +32,7 @@ fn machine() -> Machine { // a clean machine with an extracted zip at `SRC`
 
 #[rustfmt::skip]
 fn opts() -> Options {
-    Options { source: SRC.into(), version: "0.1.0".into(), openh264: false, remote_address: Some(SCOPE.into()),
+    Options { source: SRC.into(), version: "0.1.0".into(), commit: "abc1234".into(), openh264: false, remote_address: Some(SCOPE.into()),
               jdvd_args: Some("--max-fps 30".into()), vdd_trust: None, self_signed_ok: true }
 }
 

@@ -131,7 +131,7 @@ fn dispatch(command: Command, sys: &mut dyn System) -> Result<i32, String> {
             if untested(&obs) {
                 sys.print(&format!("untested: Windows build {} that isn't Server 2025; going on", obs.build));
             }
-            let mut opts = Options { source, version: env!("CARGO_PKG_VERSION").into(), openh264: false, remote_address, jdvd_args, vdd_trust: virtual_display, self_signed_ok };
+            let mut opts = Options { source, version: env!("CARGO_PKG_VERSION").into(), commit: plan::BUILD_COMMIT.into(), openh264: false, remote_address, jdvd_args, vdd_trust: virtual_display, self_signed_ok };
             let plan = |obs: &Observed, o: &Options| match &obs.manifest { None => plan::install(obs, o), Some(m) => plan::upgrade(obs, m, o) };
             // The choice: the flag, else the recorded one. The facts are read before a plan that can need them (#1712).
             let records = || obs.manifest.iter().flat_map(|m| &m.records);

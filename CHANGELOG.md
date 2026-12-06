@@ -16,6 +16,8 @@ All notable changes to JollyDV are listed here. To install it, see
 - With the virtual display, a client that leaves while the new display still shows only black, in about its first
   two minutes, no longer leaves the console on that display: the agent puts back the displays it found before it
   exits, as it does when the client stays. Before, only `install.ps1 -VirtualDisplay Off` brought them back.
+- The installer compares the build's commit as well as its version, so a newer development build of the same
+  version upgrades in place and replaces the files, instead of only reconfiguring the service (#13).
 
 ## v0.2.0-beta.4 (unreleased)
 

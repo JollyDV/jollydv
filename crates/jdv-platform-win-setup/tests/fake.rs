@@ -79,7 +79,7 @@ fn applies_each_step_to_its_machine_and_logs_it() {
     assert_eq!(f.machine.rule, Some(Rule { program: exe.clone(), scope, enabled: true }));
     f.remove_rule().unwrap();
     assert_eq!(f.machine.rule, None);
-    f.write_uninstall_key("0.2.0", DIR).unwrap();
+    f.write_uninstall_key("0.2.0", "abc1234", DIR).unwrap();
     assert_eq!(f.machine.uninstall_key, Some(("0.2.0".into(), DIR.into())));
     f.delete_uninstall_key().unwrap();
     assert_eq!(f.machine.uninstall_key, None);

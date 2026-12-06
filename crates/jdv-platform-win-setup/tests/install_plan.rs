@@ -57,7 +57,7 @@ fn machine() -> Machine {
 
 #[rustfmt::skip]
 fn opts() -> Options {
-    Options { source: SRC.into(), version: "0.2.0".into(), openh264: false, remote_address: Some("Any".into()), jdvd_args: None, vdd_trust: None, self_signed_ok: true }
+    Options { source: SRC.into(), version: "0.2.0".into(), commit: "abc1234".into(), openh264: false, remote_address: Some("Any".into()), jdvd_args: None, vdd_trust: None, self_signed_ok: true }
 }
 #[rustfmt::skip]
 fn trust() -> Options { Options { vdd_trust: Some(true), jdvd_args: Some("--max-fps 30".into()), ..opts() } }
@@ -102,7 +102,7 @@ fn a_clean_machine_gives_the_first_install_list_in_order() {
         Step::CreateService { command_line: args::command_line(DIR, DATA, &[OK.into()]) },
         Step::SetServiceSid,
         Step::AddRule { program: at(DIR, "jdvd.exe"), scope: Scope::Any },
-        Step::WriteUninstallKey { version: "0.2.0".into(), install_dir: DIR.into() },
+        Step::WriteUninstallKey { version: "0.2.0".into(), commit: "abc1234".into(), install_dir: DIR.into() },
         Step::StartService,
     ];
     assert_eq!(steps, want);

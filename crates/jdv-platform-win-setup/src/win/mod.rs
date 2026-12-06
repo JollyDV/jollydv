@@ -222,7 +222,12 @@ impl System for Win32System {
     fn remove_rule(&mut self) -> SysResult<()> {
         firewall::remove()
     }
-    fn write_uninstall_key(&mut self, version: &str, install_dir: &str) -> SysResult<()> {
+    fn write_uninstall_key(
+        &mut self,
+        version: &str,
+        _commit: &str,
+        install_dir: &str,
+    ) -> SysResult<()> {
         registry::write(version, install_dir)
     }
     fn delete_uninstall_key(&mut self) -> SysResult<()> {
