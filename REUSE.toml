@@ -34,6 +34,12 @@ SPDX-FileCopyrightText = ["Ralf Biedert", "2026 the JollyDV authors"]
 SPDX-License-Identifier = "BSD-2-Clause"
 
 [[annotations]]
+path = ["third_party/openh264/UPSTREAM", "third_party/vpx-encode/UPSTREAM"] # our records of each import
+precedence = "override"
+SPDX-FileCopyrightText = "2026 the JollyDV authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
 path = "crates/jdv-platform-linux/deb/openh264-BINARY_LICENSE.txt"
 precedence = "override"
 SPDX-FileCopyrightText = "2014 Cisco Systems, Inc."

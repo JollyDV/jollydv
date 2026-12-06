@@ -11,6 +11,8 @@ URL=https://ciscobinary.openh264.org/libopenh264-2.6.0-linux64.8.so.bz2
 SHA256=2f0cde7c6a6abcf5cae76942894ea42897fa677bce4ed6c91a24dd1b041d5f04
 # The OPENH264 path in jdv-agent's main.rs, and jdvd's default --openh264-path.
 TARGET=/usr/lib/jdv/libopenh264.so
+# The most bytes the decompressed library may have (4 MiB); the download is capped at the same.
+MAX=4194304
 
 usage() {
     echo "usage: $me enable|disable|status (run by the jollydv package: use dpkg-reconfigure jollydv, with no session" \
@@ -46,8 +48,11 @@ fetch_lib() {
     bz=$(mktemp "$dir/.libopenh264.bz2.XXXXXX") || die "can't make a temporary file in $dir"
     so=$(mktemp "$dir/.libopenh264.so.XXXXXX") || die "can't make a temporary file in $dir"
     curl --fail --silent --show-error --location --proto =https --proto-redir =https --max-time 120 \
-        --max-filesize 4194304 "$URL" >"$bz" || die "download of $URL failed"
-    bunzip2 <"$bz" >"$so" || die "$URL is not a valid bz2 file"
+        --max-filesize "$MAX" "$URL" >"$bz" || die "download of $URL failed"
+    # Decompress at most one byte past the cap, so a larger stream is refused without being written out whole.
+    bunzip2 <"$bz" 2>/dev/null | head -c $((MAX + 1)) >"$so"
+    [ "$(wc -c <"$so")" -le "$MAX" ] || die "the decompressed library is over $MAX bytes; $TARGET left as it was"
+    bunzip2 -t <"$bz" 2>/dev/null || die "$URL is not a valid bz2 file"
     got=$(sha256 "$so")
     [ "$got" = "$SHA256" ] || die "SHA-256 mismatch: got $got, pinned $SHA256; $TARGET left as it was"
     chmod 0644 "$so"

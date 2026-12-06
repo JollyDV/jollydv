@@ -42,6 +42,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the change is diffed against its base
+          persist-credentials: false
       # The areas the change reaches, from .github/ci-areas (read by .github/scripts/changes.sh). A PR diffs against
       # its merge base; a main push against the newest commit whose ci run passed. A nightly or manual run, a red
       # nightly, any .github/, toolchain or lock-file change, an unmatched path, an empty diff and any error select
@@ -79,6 +80,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the diff-size gate compares the PR with its base
+          persist-credentials: false
       # A diff is at most 400 lines (CONTRIBUTING.md). A mechanical floor, not the rule: the review still judges a
       # change's size in full. It counts insertions plus deletions against the merge base, leaving out generated lock
       # files and binary files, and the spec and doc trees and Markdown files (the `:(exclude)` lines below), whose
@@ -199,6 +201,16 @@ jobs:
         run: git ls-files -z '*.sh' | xargs -0 -r shellcheck -S warning
       - name: JSON is valid
         run: git ls-files -z '*.json' | xargs -0 -r -n1 jq -e . > /dev/null
+      # Every action a workflow uses is pinned by a full commit SHA, its version in a comment.
+      - name: actions pinned by SHA
+        run: |
+          bad=$(grep -nE '^[[:space:]]*(-[[:space:]]+)?uses:' .github/workflows/*.yml \
+            | grep -vE 'uses:[[:space:]]*[^@[:space:]]+@[0-9a-f]{40}([[:space:]]|$)' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::actions not pinned by a full commit SHA:"
+            echo "$bad"
+            exit 1
+          fi
       # The identifier scan of every file (.github/scripts/identifiers.sh): clean, or each hit listed with its reason in
       # .github/scan-allowed; a finding or an error fails the step. The script and its list are the public
       # repository's, so it runs there, and a fork's own runs skip it.
