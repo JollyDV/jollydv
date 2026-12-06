@@ -183,6 +183,14 @@ fn defaults_show_the_two_steps_that_expose_a_host() {
     assert!(defaults.contains("#   JDVD_OPTS=\"--listen 0.0.0.0:8443 --self-signed-ok\""));
 }
 
+/// The defaults file says when to name a trusted source: users who share one address, as a class behind one router.
+#[test]
+fn defaults_say_to_name_the_networks_the_users_come_from() {
+    let defaults = fs::read_to_string(deb_dir().join("jdvd.default")).unwrap();
+    let text = "Name the networks your users come from with --trusted-source CIDR";
+    assert!(defaults.contains(text), "jdvd.default lacks {text:?}");
+}
+
 // `jdvd.default` names `--webtransport`, off by default.
 #[test]
 fn defaults_name_webtransport() {

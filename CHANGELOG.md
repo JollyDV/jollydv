@@ -27,6 +27,10 @@ All notable changes to JollyDV are listed here. To install it, see
   root or the one `jdvd` runs as.
 - The packages and the release builds are made without WebTransport, and refuse `--webtransport on`. A build from
   source with the Cargo feature `webtransport` has it, for testing.
+- `--trusted-source CIDR` names a network your users come from, such as a class behind one router: its addresses may
+  hold 64 connections before sign-in in place of 8, and have no cap on sign-ins a minute, while the limits on each
+  user's failed sign-ins still apply. It may be given more than once; see "A class behind one address" in
+  [docs/INSTALL.md](docs/INSTALL.md). On Windows it goes in `-JdvdArgs`.
 
 ### Windows (preview)
 

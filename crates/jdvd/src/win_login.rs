@@ -419,6 +419,7 @@ mod tests {
             pam: crate::platform::Pam::system(),
             limiter: Arc::default(),
             tokens: Arc::default(),
+            trusted: Default::default(),
             #[cfg(unix)]
             allow_root: false,
             #[cfg(unix)]
@@ -727,6 +728,16 @@ mod tests {
         // The source's 30 a minute (protocol §3) would refuse bob had the limiter seen them.
         assert_eq!(login(&fx, "bob", "x").await.0, S::UNAUTHORIZED);
         assert_eq!(fx.fake.calls(), 3);
+    }
+
+    /// The Windows failure budget applies to a trusted source as to any other.
+    #[tokio::test(start_paused = true)]
+    async fn a_trusted_sources_spent_budget_still_refuses() {
+        let mut fx = spending([Err(5)]);
+        fx.router.trusted = crate::trusted_source::Trusted::parse([FROM]).unwrap();
+        fail(&fx, "alice", 2).await;
+        spent(&login(&fx, "alice", "x").await);
+        assert_eq!(fx.fake.calls(), 2);
     }
 
     #[tokio::test(start_paused = true)]

@@ -21,6 +21,7 @@ use crate::platform::Pam;
 pub use crate::platform::account_of;
 use crate::ratelimit::{Limiter, Login, Outcome, Ticket};
 use crate::tokens::Tokens;
+use crate::trusted_source::Trusted;
 
 const MAX_HEAD: usize = 8 * 1024;
 pub(crate) const MAX_BODY: usize = 4 * 1024;
@@ -117,6 +118,8 @@ pub struct Router {
     pub pam: Pam,
     pub limiter: Arc<Mutex<Limiter>>,
     pub tokens: Arc<Mutex<Tokens>>,
+    /// `--trusted-source`: the addresses exempt from the per-source limits.
+    pub trusted: Trusted,
     /// `--allow-root`: without it a uid-0 name gets a wrong password's answer, and PAM is
     /// asked under the reserved name, never root's.
     #[cfg(unix)]
@@ -234,7 +237,13 @@ impl Router {
     /// typed, is the audit line's.
     #[allow(clippy::result_large_err)] // the Err is the response, sent at once
     pub(crate) async fn admit(&self, key: &str, user: &str, peer: IpAddr) -> Result<Held, Resp> {
-        let (ticket, delay) = match lock(&self.limiter).check_login(key, peer.into(), now()) {
+        let trusted = self.trusted.contains(peer);
+        let (ticket, delay) = match lock(&self.limiter).check_login(
+            key,
+            peer.into(),
+            trusted,
+            now(),
+        ) {
             Login::Refused { retry_after_s } => {
                 let (from, user) = (peer.to_canonical(), user_field(user));
                 log::warn!(target: AUDIT, "sign-in refused from={from} retry_after_s={retry_after_s} user={user}");
@@ -346,6 +355,7 @@ mod tests {
             pam: Pam::new(pam.clone()),
             limiter: Arc::default(),
             tokens: Arc::default(),
+            trusted: Default::default(),
             allow_root,
             account_of: fake_account,
         };
@@ -398,6 +408,25 @@ mod tests {
         assert_eq!(res.status(), 429);
         assert!(res.headers().contains_key(RETRY_AFTER));
         assert_eq!(login(&r, "alice", "pw", 2).await.status(), 200);
+    }
+
+    /// From a trusted address 35 sign-ins in a minute all reach PAM; from another the 31st is 429.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_trusted_address_has_no_per_source_sign_in_cap() {
+        let (mut r, pam) = router_with(false);
+        // `send`'s source 1.
+        let one = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1);
+        r.trusted = Trusted::parse([one.to_string()]).unwrap();
+        for i in 0..35 {
+            assert_eq!(login(&r, "alice", "pw", 1).await.status(), 200, "{i}");
+        }
+        assert_eq!(pam.calls(), 35);
+        for i in 0..30 {
+            assert_eq!(login(&r, "alice", "pw", 2).await.status(), 200, "{i}");
+        }
+        assert_eq!(login(&r, "alice", "pw", 2).await.status(), 429);
+        assert_eq!(pam.calls(), 65);
     }
 
     #[cfg(unix)]

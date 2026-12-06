@@ -12,6 +12,11 @@
 # With step 1 alone jdvd refuses to start, and its journal says why.
 # With neither step, jdvd serves the loopback addresses only.
 #
+# Users who share one address, such as a class or an office behind one router, meet the limits each address has:
+# 8 unauthenticated connections and 30 sign-ins a minute.
+# Name the networks your users come from with --trusted-source CIDR, once for each, to lift those limits for them.
+# The limits on each user's failed sign-ins still apply.
+#
 # The flags, with their defaults:
 #   --agent-path PATH       the agent binary (the unit passes /usr/lib/jdv/jdv-agent)
 #   --session-worker-path PATH  each session's worker, root-owned (default: /usr/lib/jdv/jdv-session-worker)
@@ -23,6 +28,8 @@
 #   --tls-cert PATH         PEM certificate, with --tls-key (default: self-signed)
 #   --tls-key PATH          PEM private key, with --tls-cert
 #   --self-signed-ok        serve beyond loopback on the built-in self-signed certificate (default: refused)
+#   --trusted-source CIDR   a network the users come from, exempt from the per-source limits; may be given
+#                           more than once (default: none)
 #   --openh264-path PATH    leave this alone: the agent and jdv-openh264 use the fixed path
 #                           /usr/lib/jdv/libopenh264.so, so pointing jdvd elsewhere makes it offer H.264
 #                           that the agent can't encode, or hide H.264 that it can.

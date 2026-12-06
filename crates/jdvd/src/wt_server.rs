@@ -50,8 +50,15 @@ pub(crate) async fn serve<P, H, F>(
         let ip = incoming.remote_address().ip();
         let validated = incoming.remote_address_validated();
         let decision = {
-            let mut limiter = lock(&sh.router.limiter);
-            decide(validated, ip, &mut limiter, &mut lock(&sh.limits), now())
+            let (mut limiter, trusted) = (lock(&sh.router.limiter), sh.router.trusted.contains(ip));
+            decide(
+                validated,
+                ip,
+                trusted,
+                &mut limiter,
+                &mut lock(&sh.limits),
+                now(),
+            )
         };
         let (id, evicted) = match decision {
             Decision::Retry => {
@@ -441,7 +448,7 @@ mod tests {
         assert_eq!((f.p.calls.load(SeqCst), f.held()), (1, (1, 1)));
         // Only the validated attempt was counted: 59 of the minute's 60 remain.
         let mut rl = lock(&f.sh.router.limiter);
-        let mut quic = || rl.check_conn(Conn::QuicHandshake, LOOPBACK.into(), now());
+        let mut quic = || rl.check_conn(Conn::QuicHandshake, LOOPBACK.into(), false, now());
         assert_eq!((0..60).filter(|_| quic().is_ok()).count(), 59);
     }
 
@@ -450,7 +457,7 @@ mod tests {
         let f = Fx::start(false).await;
         for _ in 0..60 {
             let mut rl = lock(&f.sh.router.limiter);
-            rl.check_conn(Conn::QuicHandshake, LOOPBACK.into(), now())
+            rl.check_conn(Conn::QuicHandshake, LOOPBACK.into(), false, now())
                 .unwrap();
         }
         assert!(f.connect(&f.client).await.is_err());
@@ -466,7 +473,7 @@ mod tests {
         until(|| f.held() == (0, 0)).await;
         assert_eq!(f.gone(), 0);
         // Another holder's slot is untouched when that handler ends.
-        lock(&f.sh.limits).admit(ip(1));
+        lock(&f.sh.limits).admit(ip(1), false);
         a.close(0u32.into(), b"");
         until(|| f.gone() == 1).await;
         assert_eq!(f.held(), (1, 0));
@@ -516,9 +523,9 @@ mod tests {
         let f = Fx::start(false).await;
         let first = f.connect(&f.client).await.unwrap();
         // Loopback holds the first and one more, 62 sources one each: the pool is full.
-        lock(&f.sh.limits).admit(LOOPBACK.into());
+        lock(&f.sh.limits).admit(LOOPBACK.into(), false);
         for n in 0..62 {
-            lock(&f.sh.limits).admit(ip(n));
+            lock(&f.sh.limits).admit(ip(n), false);
         }
         // A QUIC attempt from another source evicts the largest holder's oldest: the first.
         let other = client(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), [f.hash.clone()]);
