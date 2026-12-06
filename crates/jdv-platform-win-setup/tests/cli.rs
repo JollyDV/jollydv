@@ -28,8 +28,11 @@ fn machine(terminal: bool, input: &[&str]) -> Machine { // a clean machine with 
     m
 }
 
+/// Runs `jdv-setup`. An install here accepts the built-in certificate, as `install.ps1 -SelfSignedOk` does: the
+/// refusal without it is `install_plan.rs`'s and `upgrade_plan.rs`'s.
 fn run(f: &mut Fake, args: &[&str]) -> i32 {
-    run_cli(args.iter().map(|a| (*a).to_owned()), f)
+    let ok = (args.first() == Some(&"install")).then_some("--self-signed-ok");
+    run_cli(args.iter().copied().chain(ok).map(str::to_owned), f)
 }
 
 fn installed() -> Fake {
@@ -48,6 +51,38 @@ fn reads(f: &Fake) -> usize { f.log.iter().filter(|c| **c == Call::ReadLine).cou
 
 #[rustfmt::skip]
 fn has(f: &Fake, text: &str) -> bool { f.printed.iter().any(|l| l.contains(text)) }
+
+/// Without `--self-signed-ok` (which `run` adds) and without a certificate, an install and a later run on the
+/// installation are refused before a question, a step or a change, naming both ways out.
+#[test]
+fn no_certificate_and_no_self_signed_ok_is_refused_and_changes_nothing() {
+    let bare = ["install", "--source", SRC, "--yes"].map(str::to_owned);
+    let more = [
+        &bare[..],
+        &["--jdvd-args".to_owned(), "--max-fps 60".to_owned()],
+    ]
+    .concat();
+    for (mut f, args) in [
+        (Fake::new(machine(true, &["y"])), bare.to_vec()),
+        (installed(), more),
+    ] {
+        let before = f.machine.clone();
+        f.log.clear();
+        assert_eq!(run_cli(args, &mut f), 1, "{:#?}", f.printed);
+        let said = |text| has(&f, text);
+        assert!(
+            said("refused: ") && said("--tls-cert") && said("-SelfSignedOk"),
+            "{:#?}",
+            f.printed
+        );
+        assert!(
+            f.steps().is_empty() && reads(&f) == 0 && !said("Fetch Cisco's OpenH264?"),
+            "{:#?}",
+            f.log
+        );
+        assert_eq!(f.machine, before);
+    }
+}
 
 #[test]
 fn the_question_holds_the_sentence_exactly_and_defaults_to_no() {
@@ -308,7 +343,7 @@ mod virtual_display {
         assert!(f.log.iter().all(|c| matches!(c, Call::Print(_))));
         assert_eq!(run(&mut f, &[&TRUST[..], &["--openh264", "no"]].concat()), 0, "{:#?}", f.printed);
         assert!(reads(&f) == 0 && !has(&f, QUESTION[0]) && driver(&f) && recorded(&f, "trust"), "{:#?}", f.printed);
-        assert!(f.machine.service.as_ref().is_some_and(|s| s.command_line.ends_with("--display-mode 1920x1080")));
+        assert!(f.machine.service.as_ref().is_some_and(|s| s.command_line.ends_with("--display-mode 1920x1080 --self-signed-ok")));
         f.printed.clear();
         assert_eq!(run(&mut f, &["check"]), 0, "{:#?}", f.printed);
         // A recorded `trust`: no question and nothing to change, the facts read before the plan (#1712).

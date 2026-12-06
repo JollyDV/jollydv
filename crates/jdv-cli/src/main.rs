@@ -65,9 +65,15 @@ fn render(resp: Response) -> Result<String, String> {
             version,
             uptime_s,
             sessions,
-        } => Ok(format!(
-            "jdvd {version}, up {uptime_s}s, {sessions} session(s)"
-        )),
+            cert_sha256,
+        } => {
+            let mut out = format!("jdvd {version}, up {uptime_s}s, {sessions} session(s)");
+            // The serving certificate's fingerprint, to compare with what a browser shows; an older jdvd sends none.
+            if let Some(c) = cert_sha256 {
+                out.push_str(&format!("\ncertificate sha256 {c}"));
+            }
+            Ok(out)
+        }
         Response::Sessions(rows) => {
             let mut out = String::from("ID\tUSER\tKIND\tATTACHED");
             for r in rows {
@@ -173,14 +179,20 @@ mod tests {
 
     #[test]
     fn status() {
-        let resp = Response::Status {
+        let status = |cert_sha256| Response::Status {
             version: "0.1.0".into(),
             uptime_s: 5,
             sessions: 2,
+            cert_sha256,
         };
-        let (out, seen) = call("status", &["status"], resp);
+        let (out, seen) = call("status", &["status"], status(None));
         assert_eq!(seen, Request::Status);
         assert_eq!(out.unwrap(), "jdvd 0.1.0, up 5s, 2 session(s)");
+        // With the serving certificate's fingerprint, one line more.
+        let digits = "0123456789abcdef".repeat(4);
+        let (out, _) = call("status", &["status"], status(Some(digits.clone())));
+        let want = format!("jdvd 0.1.0, up 5s, 2 session(s)\ncertificate sha256 {digits}");
+        assert_eq!(out.unwrap(), want);
     }
 
     #[test]

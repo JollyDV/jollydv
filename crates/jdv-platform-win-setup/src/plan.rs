@@ -60,10 +60,13 @@ pub struct Options {
     pub openh264: bool,
     /// `-RemoteAddress`; `None` is `Any` on a first install and the recorded value on an upgrade.
     pub remote_address: Option<String>,
-    /// `-JdvdArgs`; `None` adds nothing on a first install and keeps the recorded value on an upgrade.
+    /// `-JdvdArgs`; `None` adds nothing on a first install and keeps the recorded value on an upgrade. The recorded
+    /// value holds `--self-signed-ok` once `-SelfSignedOk` was given, so new arguments need the switch again.
     pub jdvd_args: Option<String>,
     /// `-VirtualDisplay`: `Some(true)` is `trust`, `Some(false)` Off; not given is Off on a first install.
     pub vdd_trust: Option<bool>,
+    /// `-SelfSignedOk`: the operator accepts `jdvd`'s built-in self-signed certificate on every address.
+    pub self_signed_ok: bool,
 }
 
 /// Why preflight stops the run before any change, each naming itself.
@@ -85,7 +88,7 @@ pub enum Refusal {
     ReparsePoint(String),
     /// A file or tree the installer copies that `--source` doesn't hold.
     Missing(String),
-    /// `-JdvdArgs` or `-RemoteAddress` refused.
+    /// `-JdvdArgs` or `-RemoteAddress` refused, or a command line with no certificate and no `-SelfSignedOk`.
     Args(ArgsError),
     /// Why a new `trust` stops; its message adds that `-VirtualDisplay Off` installs without it.
     Vdd(String),
@@ -294,7 +297,7 @@ pub fn refuse_writable(path: &str, s: &Security) -> Result<(), Refusal> {
 #[rustfmt::skip]
 pub fn install(obs: &Observed, opts: &Options) -> Result<Vec<Step>, Refusal> {
     machine_check(obs)?;
-    let tokens = args::parse_jdvd_args(opts.jdvd_args.as_deref().unwrap_or(""))?;
+    let tokens = args::certified(args::parse_jdvd_args(opts.jdvd_args.as_deref().unwrap_or(""))?, opts.self_signed_ok)?;
     let scope = opts.remote_address.as_deref().map_or(Ok(Scope::Any), args::parse_scope)?;
     let install_dir = join(&obs.program_files_dir, INSTALL_DIR_NAME);
     let data_dir = join(&obs.program_data_dir, DATA_DIR_NAME);
@@ -401,7 +404,8 @@ fn under(path: &str, root: &str) -> bool {
 
 /// Preflight, then an upgrade's steps (another recorded build) or a reconfigure's (the same build, no file
 /// written), the service stopped first and started last. Options not given keep their recorded values, and
-/// `-RemoteAddress Any` resets the scope. A recorded directory owned by neither Administrators nor SYSTEM refuses
+/// `-RemoteAddress Any` resets the scope. The command line gains the installer's `--listen` where the recorded
+/// arguments have none, and is refused with no certificate and no `-SelfSignedOk`, recorded or given. A recorded directory owned by neither Administrators nor SYSTEM refuses
 /// before any step; the others get their access list again, or the first install's one-call create if now missing.
 /// The service is reconfigured in place, never deleted, and given its SID type. A reconfigure that changes nothing,
 /// its SID type already unrestricted, has no step.
@@ -445,7 +449,7 @@ pub fn upgrade_from(obs: &Observed, manifest: &Manifest, opts: &Options, past: &
         }
     }
     let was_tokens = args::parse_jdvd_args(was_args)?;
-    let tokens = opts.jdvd_args.as_deref().map_or(Ok(was_tokens.clone()), args::parse_jdvd_args)?;
+    let tokens = args::certified(opts.jdvd_args.as_deref().map_or(Ok(was_tokens.clone()), args::parse_jdvd_args)?, opts.self_signed_ok)?;
     let was_scope = was_scope.map_or(Ok(Scope::Any), args::parse_scope)?;
     let scope = opts.remote_address.as_deref().map_or(Ok(was_scope.clone()), args::parse_scope)?;
     let shipped = source_check(obs, opts)?;

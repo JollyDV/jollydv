@@ -126,12 +126,12 @@ fn report(sys: &mut dyn System, outcome: &Outcome, vdd: bool) -> i32 {
 #[rustfmt::skip]
 fn dispatch(command: Command, sys: &mut dyn System) -> Result<i32, String> {
     match command {
-        Command::Install { source, openh264, virtual_display, remote_address, jdvd_args, yes } => {
+        Command::Install { source, openh264, virtual_display, remote_address, jdvd_args, self_signed_ok, yes } => {
             let mut obs = plan::observe(sys, &source).map_err(text)?;
             if untested(&obs) {
                 sys.print(&format!("untested: Windows build {} that isn't Server 2025; going on", obs.build));
             }
-            let mut opts = Options { source, version: env!("CARGO_PKG_VERSION").into(), openh264: false, remote_address, jdvd_args, vdd_trust: virtual_display };
+            let mut opts = Options { source, version: env!("CARGO_PKG_VERSION").into(), openh264: false, remote_address, jdvd_args, vdd_trust: virtual_display, self_signed_ok };
             let plan = |obs: &Observed, o: &Options| match &obs.manifest { None => plan::install(obs, o), Some(m) => plan::upgrade(obs, m, o) };
             // The choice: the flag, else the recorded one. The facts are read before a plan that can need them (#1712).
             let records = || obs.manifest.iter().flat_map(|m| &m.records);
@@ -227,6 +227,8 @@ pub enum Command {
         virtual_display: Option<bool>,
         remote_address: Option<String>,
         jdvd_args: Option<String>,
+        /// `--self-signed-ok`, which `install.ps1 -SelfSignedOk` passes.
+        self_signed_ok: bool,
         yes: bool,
     },
     Uninstall {
@@ -274,7 +276,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, UsageEr
                     "--remote-address",
                     "--jdvd-args",
                 ],
-                &["--yes"],
+                &["--self-signed-ok", "--yes"],
             )?;
             let openh264 = match f.value("--openh264").as_deref() {
                 None => None,
@@ -294,6 +296,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, UsageEr
                 virtual_display,
                 remote_address: f.value("--remote-address"),
                 jdvd_args: f.value("--jdvd-args"),
+                self_signed_ok: f.switch("--self-signed-ok"),
                 yes: f.switch("--yes"),
             })
         }

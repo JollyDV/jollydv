@@ -22,6 +22,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+#[cfg(feature = "webtransport")]
 use time::OffsetDateTime;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
@@ -43,14 +44,16 @@ use crate::login::{MAX_BODY, Resp, Router, error, lock, now};
 use crate::platform::Pam;
 use crate::ratelimit::{Conn, Source};
 use crate::sessions::{self, Platform, Registry};
-use crate::wt_server::Rotation;
-use crate::{handshake, tls, upgrade, wt_conn, wt_server};
-use jdv_transport::wt_config::server_config;
-use wtransport::{Endpoint, Identity, endpoint::endpoint_side};
+use crate::{handshake, tls, upgrade};
+#[cfg(feature = "webtransport")]
+use crate::{wt_conn, wt_server};
 
 /// What main.rs fills from the flags.
 pub struct Config {
-    pub listen: SocketAddr,
+    /// `--listen`: the addresses to serve on, in the order given.
+    pub listen: Vec<SocketAddr>,
+    /// Whether the operator gave `--listen`; false for the default, [`default_listen`].
+    pub listen_given: bool,
     /// Operator certificate and key (PEM); `None` for the self-signed pair in `tls_dir`.
     pub tls_cert: Option<(PathBuf, PathBuf)>,
     pub tls_dir: PathBuf,
@@ -80,7 +83,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            listen: SocketAddr::from(([0, 0, 0, 0], 8443)),
+            listen: default_listen().into(),
+            listen_given: false,
             tls_cert: None,
             tls_dir: PathBuf::from(tls::DEFAULT_TLS_DIR),
             openh264_path: PathBuf::from("/usr/lib/jdv/libopenh264.so"),
@@ -108,6 +112,15 @@ impl Default for Config {
     }
 }
 
+/// The port jdvd serves on unless `--listen` names another.
+const DEFAULT_PORT: u16 = 8443;
+
+/// Where jdvd listens with no `--listen`: the IPv4 and the IPv6 loopback address, port 8443.
+fn default_listen() -> [SocketAddr; 2] {
+    let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, DEFAULT_PORT));
+    [([127, 0, 0, 1], DEFAULT_PORT).into(), v6]
+}
+
 /// A start refused for a reason a restart can't mend, already logged: jdvd exits with status 2,
 /// which its unit does not restart on.
 #[derive(Debug)]
@@ -121,51 +134,40 @@ impl std::fmt::Display for NoRestart {
 
 impl std::error::Error for NoRestart {}
 
-/// The TLS configuration was refused, unreadable or not written (code 4).
+/// The TLS configuration was refused, unreadable or not written: the Windows service's code 4.
+#[cfg(any(windows, test))]
 #[derive(Debug)]
 pub struct TlsRefused(pub String);
 
+#[cfg(any(windows, test))]
 impl std::fmt::Display for TlsRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
+#[cfg(any(windows, test))]
 impl std::error::Error for TlsRefused {}
+
+/// The error of a start whose TLS configuration was refused, unreadable or not written. On unix a restart
+/// can't mend it (a key's mode or owner, a bad PEM): it is logged and the exit is status 2, so the unit doesn't
+/// start jdvd again every two seconds to refuse it again. On Windows the service ends with its TLS code.
+fn tls_refused(e: io::Error) -> io::Error {
+    #[cfg(unix)]
+    return refused_start(format!("cannot set up TLS: {e}"));
+    #[cfg(windows)]
+    return io::Error::other(TlsRefused(e.to_string()));
+}
+
+/// Logs `why` and makes it the error of a start that a restart can't mend.
+pub(crate) fn refused_start(why: String) -> io::Error {
+    log::error!("{why}");
+    io::Error::other(NoRestart(why))
+}
 
 /// Whether [`run`] failed with a [`NoRestart`].
 pub fn no_restart(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|e| e.is::<NoRestart>())
-}
-
-/// The WebTransport listener, bound on UDP `addr` with the operator's pair, or else with a pinned
-/// certificate of its own and what replaces it.
-async fn wt_endpoint(
-    addr: SocketAddr,
-    operator: Option<(&Path, &Path)>,
-) -> io::Result<(Endpoint<endpoint_side::Server>, Option<Rotation>)> {
-    let refuse = |why: String| {
-        log::error!("{why}");
-        io::Error::other(NoRestart(why))
-    };
-    let bind = |e| refuse(format!("webtransport: cannot bind udp {addr}: {e}"));
-    let made = if let Some((cert, key)) = operator {
-        let id = Identity::load_pemfiles(cert, key)
-            .await
-            .map_err(|e| refuse(format!("webtransport: {}: {e}", cert.display())))?;
-        (
-            Endpoint::server(server_config(addr, id)).map_err(bind)?,
-            None,
-        )
-    } else {
-        let p = tls::pinned(OffsetDateTime::now_utc())
-            .map_err(|e| refuse(format!("webtransport: no pinned certificate: {e}")))?;
-        let (endpoint, rotation) = wt_server::pinned_endpoint(addr, p).map_err(bind)?;
-        (endpoint, Some(rotation))
-    };
-    // The address only: nothing about the certificate or its key.
-    log::info!(target: "jdv::net", "webtransport: listening on udp {addr}");
-    Ok(made)
 }
 
 /// Bytes the licences file may hold.
@@ -277,6 +279,9 @@ pub(crate) struct Shared<P: Platform> {
     pub(crate) transports: Option<watch::Receiver<Vec<[u8; 32]>>>,
     /// The one server-monotonic origin of every `handshake::run`.
     pub(crate) origin: Origin,
+    /// The serving certificate's fingerprint (`tls::fingerprint`), which the control socket's `status` answers.
+    #[cfg(unix)]
+    pub(crate) cert_sha256: Arc<str>,
 }
 
 /// One connection's HTTP timers, and what wakes [`Clock::watch`] when they change.
@@ -418,7 +423,67 @@ fn h264_notice(cap: &Capability) -> Option<&'static str> {
         .then_some("H.264 is on: OpenH264 Video Codec provided by Cisco Systems, Inc.")
 }
 
-/// Binds `cfg.listen` and serves until an error, SIGTERM or SIGINT. On a signal it stops
+/// Binds every address of `listen` with `bind`, before any is accepted on, and names each at info; when all
+/// are loopback, one more line says how to accept remote connections. A failed bind is an error naming its
+/// address, and the listeners bound before it are dropped: nothing stays bound. Only with no `--listen`
+/// (`given` false), an IPv6 address that won't bind is a warning and the IPv4 one serves alone: a host with no
+/// IPv6.
+async fn bind_all(
+    listen: &[SocketAddr],
+    given: bool,
+    mut bind: impl AsyncFnMut(SocketAddr) -> io::Result<TcpListener>,
+) -> io::Result<Vec<TcpListener>> {
+    let mut bound = Vec::new();
+    for &addr in listen {
+        match bind(addr).await {
+            Ok(listener) => bound.push((listener.local_addr()?, listener)),
+            Err(e) if !given && addr.is_ipv6() => {
+                log::warn!(target: "jdv::net", "cannot listen on {addr}: {e}; serving without it");
+            }
+            Err(e) => {
+                let named = format!("cannot listen on {addr}: {e}");
+                return Err(io::Error::new(e.kind(), named));
+            }
+        }
+    }
+    if bound.is_empty() {
+        let none = "no listen address";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, none));
+    }
+    for (addr, _) in &bound {
+        log::info!(target: "jdv::net", "listening on tcp {addr}");
+    }
+    if bound.iter().all(|(addr, _)| addr.ip().is_loopback()) {
+        log::info!(
+            target: "jdv::net",
+            "every listen address is loopback: --listen ADDR:PORT accepts remote connections"
+        );
+    }
+    Ok(bound.into_iter().map(|(_, listener)| listener).collect())
+}
+
+/// The backlog tokio's own `TcpListener::bind` listens with, which is the standard library's.
+#[cfg(unix)]
+const TOKIO_BACKLOG: u32 = 128;
+
+/// A listener on `addr` as tokio's own `bind` makes one (address reuse, its backlog of 128), except that an IPv6
+/// one takes IPv6 only, whatever the host's `bindv6only`. So the IPv4 and the IPv6 wildcard address bind on one
+/// port, as they do on Windows, and no IPv4 client arrives at an IPv6 listener as a mapped address.
+#[cfg(unix)]
+async fn bind_tcp(addr: SocketAddr) -> io::Result<TcpListener> {
+    let socket = match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+    };
+    if addr.is_ipv6() {
+        socket2::SockRef::from(&socket).set_only_v6(true)?;
+    }
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    socket.listen(TOKIO_BACKLOG)
+}
+
+/// Binds `cfg.listen` ([`bind_all`]) and serves until an error, SIGTERM or SIGINT. On a signal it stops
 /// accepting, ends every session (`Registry::shutdown_all`) and returns `Ok`.
 #[cfg(unix)]
 pub async fn run<P: Platform>(cfg: Config, platform: P) -> io::Result<()> {
@@ -433,10 +498,10 @@ pub async fn run<P: Platform>(cfg: Config, platform: P) -> io::Result<()> {
             _ = int.recv() => {}
         }
     };
-    let listener = TcpListener::bind(cfg.listen).await?;
+    let listeners = bind_all(&cfg.listen, cfg.listen_given, bind_tcp).await?;
     let control = control::bind(&control::socket_path(), 0)?;
     serve_with(
-        listener,
+        listeners,
         Some(control),
         cfg,
         platform,
@@ -473,26 +538,28 @@ pub async fn run_until<P: Platform>(
     bind_then_serve(cfg, platform, stop, service, retrying, bound).await
 }
 
-/// Binds `cfg.listen` exclusively, a bind refused as in use retried on `retry`, then serves
-/// until `stop`. A stop during the retry ends it.
+/// Binds `cfg.listen` ([`bind_all`]), each address exclusively and a bind refused as in use retried on `retry`,
+/// then serves until `stop`. A stop during the retry ends it.
 #[cfg(windows)]
 async fn bind_then_serve<P: Platform>(
     cfg: Config,
     platform: P,
     stop: impl Future<Output = ()>,
     retry: crate::win_platform::Retry,
-    retrying: impl FnMut(),
+    mut retrying: impl FnMut(),
     bound: impl FnOnce(),
 ) -> io::Result<()> {
     use crate::win_platform::{bind_exclusive, bind_retrying};
-    let addr = cfg.listen;
-    let bind = || bind_exclusive(addr).and_then(TcpListener::from_std);
+    let bind = async |addr| {
+        let bind = || bind_exclusive(addr).and_then(TcpListener::from_std);
+        bind_retrying(addr, bind, retry.clone(), tokio::time::sleep, &mut retrying).await
+    };
     tokio::pin!(stop);
-    let listener = tokio::select! {
-        listener = bind_retrying(addr, bind, retry, tokio::time::sleep, retrying) => listener?,
+    let listeners = tokio::select! {
+        listeners = bind_all(&cfg.listen, cfg.listen_given, bind) => listeners?,
         () = &mut stop => return Ok(()),
     };
-    serve_with(listener, None, cfg, platform, Pam::system(), stop, bound).await
+    serve_with(listeners, None, cfg, platform, Pam::system(), stop, bound).await
 }
 
 /// The CLI socket's listener: none on Windows yet, so `None` is the only value there.
@@ -511,7 +578,7 @@ pub async fn serve<P: Platform>(
     pam: Pam,
 ) -> io::Result<()> {
     serve_with(
-        listener,
+        vec![listener],
         None,
         cfg,
         platform,
@@ -523,7 +590,7 @@ pub async fn serve<P: Platform>(
 }
 
 async fn serve_with<P: Platform>(
-    listener: TcpListener,
+    listeners: Vec<TcpListener>,
     control: Option<ControlListener>,
     cfg: Config,
     platform: P,
@@ -544,15 +611,24 @@ async fn serve_with<P: Platform>(
         .tls_cert
         .as_ref()
         .map(|(c, k)| (c.as_path(), k.as_path()));
-    let tls = tls::server_config(operator, &cfg.tls_dir)
-        .map_err(|e| io::Error::other(TlsRefused(e.to_string())))?;
-    let acceptor = TlsAcceptor::from(tls);
-    // Off binds no UDP socket; on binds it before anything is accepted.
+    let tls = tls::server_config(operator, &cfg.tls_dir, &cfg.listen).map_err(tls_refused)?;
+    // Once, for the operator to compare with what a browser shows.
+    log::info!(target: "jdv::tls", "{}", tls.log_line());
+    let acceptor = TlsAcceptor::from(tls.config);
+    // A build without WebTransport has no listener to start; main.rs refuses the flag at the parse.
+    #[cfg(not(feature = "webtransport"))]
+    if cfg.webtransport {
+        let why = "--webtransport on: this build has no WebTransport";
+        return Err(refused_start(why.to_owned()));
+    }
+    // Off binds no UDP socket; on binds one per listen address, before anything is accepted.
+    #[cfg(feature = "webtransport")]
     let (wt, rotation) = if cfg.webtransport {
-        let (endpoint, rotation) = wt_endpoint(listener.local_addr()?, operator).await?;
-        (Some(endpoint), rotation)
+        let addrs = listeners.iter().map(TcpListener::local_addr);
+        let addrs = addrs.collect::<io::Result<Vec<_>>>()?;
+        wt_server::endpoints(&addrs, cfg.listen_given, operator).await?
     } else {
-        (None, None)
+        (Vec::new(), None)
     };
     if cfg.allow_root {
         log::warn!("--allow-root is set: root may sign in");
@@ -561,6 +637,7 @@ async fn serve_with<P: Platform>(
     if let Some(line) = h264_notice(&cap) {
         log::info!("{line}");
     }
+    #[cfg(feature = "webtransport")]
     let (hashes, pins) = watch::channel(rotation.iter().map(|r| r.pinned.sha256).collect());
     let sh = Arc::new(Shared {
         router: Router {
@@ -582,58 +659,81 @@ async fn serve_with<P: Platform>(
         licenses,
         bundle,
         // The pinned certificate's hash; none with the operator's.
-        transports: wt.as_ref().map(|_| pins),
+        #[cfg(feature = "webtransport")]
+        transports: cfg.webtransport.then_some(pins),
+        #[cfg(not(feature = "webtransport"))]
+        transports: None,
         origin: Origin::now(),
+        #[cfg(unix)]
+        cert_sha256: tls.sha256.into(),
     });
     if let Some(c) = control {
         #[cfg(unix)]
-        tokio::spawn(control::serve(c, sh.reg.clone(), sh.origin.at, 0));
+        let served = control::Served {
+            reg: sh.reg.clone(),
+            started: sh.origin.at,
+            cert_sha256: sh.cert_sha256.clone(),
+        };
+        #[cfg(unix)]
+        tokio::spawn(control::serve(c, served, 0));
         #[cfg(windows)]
         match c {}
     }
-    // The QUIC loop stops with the TCP one: when `wt_stop` is sent or dropped.
+    // The QUIC loops, one per UDP socket and all on the one handler, stop with the TCP ones: when `wt_stop`
+    // is sent or dropped. The rotation never ends: it stops with them.
+    #[cfg(feature = "webtransport")]
     let (wt_stop, wt_stopped) = oneshot::channel::<()>();
-    let wt_loop = wt.map(|endpoint| {
-        let held = sh.clone();
-        let handler = move |i, ip, tx| wt_conn::serve(held.clone(), i, ip, tx);
-        let stopped = async { wt_stopped.await.unwrap_or(()) };
-        let endpoint = Arc::new(endpoint);
-        let serving = wt_server::serve(endpoint.clone(), sh.clone(), handler, stopped);
+    #[cfg(feature = "webtransport")]
+    let wt_loop = (!wt.is_empty()).then(|| {
+        let (held, sh) = (sh.clone(), sh.clone());
         tokio::spawn(async move {
-            let Some(r) = rotation else {
-                return serving.await;
+            let handler = |i, ip, tx| wt_conn::serve(held.clone(), i, ip, tx);
+            let never = std::future::pending;
+            let serving = wt
+                .iter()
+                .map(|e| wt_server::serve(e, sh.clone(), &handler, never()));
+            let rotating = async {
+                let now = OffsetDateTime::now_utc;
+                match rotation {
+                    Some(r) => wt_server::rotate(&wt, &hashes, now, r, tls::pinned).await,
+                    None => never().await,
+                }
             };
-            let now = OffsetDateTime::now_utc;
-            // The rotation never ends: it stops with the loop.
             tokio::select! {
-                () = serving => {}
-                () = wt_server::rotate(&endpoint, &hashes, now, r, tls::pinned) => {}
+                _ = futures_util::future::join_all(serving) => {}
+                () = rotating => {}
+                _ = wt_stopped => {}
             }
         })
     });
     // Running means serving: the bundle is loaded and the TLS configuration made.
     ready();
-    accept_tcp(listener, sh.clone(), acceptor, stop).await;
+    // One accept loop per listen address, all on the one limiter and the one admission table. None ends by
+    // itself: at the stop they are dropped, and their listeners with them.
+    let loops = listeners
+        .into_iter()
+        .map(|l| accept_tcp(l, sh.clone(), acceptor.clone()));
+    tokio::select! {
+        _ = futures_util::future::join_all(loops) => {}
+        () = stop => {}
+    }
+    #[cfg(feature = "webtransport")]
     drop(wt_stop);
+    #[cfg(feature = "webtransport")]
     if let Some(l) = wt_loop {
-        let _ = l.await; // its endpoint, and so the UDP socket, is dropped with it
+        let _ = l.await; // its endpoints, and so the UDP sockets, are dropped with it
     }
     lock(&sh.refusals).write();
     sh.reg.shutdown_all().await;
     Ok(())
 }
 
-/// The TCP accept loop, until `stop`. Its timer writes the refusals' minute line for both loops.
-async fn accept_tcp<P: Platform>(
-    listener: TcpListener,
-    sh: Arc<Shared<P>>,
-    acceptor: TlsAcceptor,
-    stop: impl Future<Output = ()>,
-) {
+/// One listen address's TCP accept loop, which never ends: the caller drops it at the stop. Its timer writes
+/// the refusals' minute line for every loop, the QUIC one's included.
+async fn accept_tcp<P: Platform>(listener: TcpListener, sh: Arc<Shared<P>>, acceptor: TlsAcceptor) {
     // One warning per process for options the kernel refuses.
     let warned = AtomicBool::new(false);
     let refusals = &sh.refusals;
-    tokio::pin!(stop);
     loop {
         let due = lock(refusals).due();
         // With none pending it looks again within the minute: the QUIC loop may add the first
@@ -641,7 +741,6 @@ async fn accept_tcp<P: Platform>(
         let wake = due.unwrap_or_else(|| Instant::now() + REFUSALS_EVERY);
         let accepted = tokio::select! {
             a = listener.accept() => a,
-            () = &mut stop => break,
             () = tokio::time::sleep_until(wake) => {
                 if due.is_some() {
                     lock(refusals).write();
@@ -706,6 +805,8 @@ impl Shared<Unsupported> {
             licenses: Vec::new(),
             transports: None,
             origin: Origin::now(),
+            #[cfg(unix)]
+            cert_sha256: "".into(),
         }
     }
 }
@@ -773,7 +874,7 @@ impl Refusals {
     }
 
     /// The counts over the rate and over the slots, both transports together.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "webtransport"))]
     pub(crate) fn counts(&self) -> (u64, u64) {
         (self.rate.iter().sum(), self.slots.iter().sum())
     }
@@ -1033,6 +1134,8 @@ pub(crate) mod tests {
     use super::*;
     #[cfg(unix)]
     use jdv_platform_linux::pam::{AuthError, PamBackend};
+    #[cfg(feature = "webtransport")]
+    use jdv_transport::wt_config::server_config;
     use std::fs;
     use std::path::Path;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1042,6 +1145,8 @@ pub(crate) mod tests {
     use tokio_rustls::rustls::pki_types::pem::PemObject;
     use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
     use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+    #[cfg(feature = "webtransport")]
+    use wtransport::{Endpoint, Identity};
 
     /// An owner whose `Drop` records whether its bytes were all zero by then.
     struct Probe(Vec<u8>, Arc<Mutex<Option<bool>>>);
@@ -1148,7 +1253,7 @@ pub(crate) mod tests {
             put(&p, body);
         }
         Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
+            listen: vec!["127.0.0.1:0".parse().unwrap()],
             tls_dir: dir.join("tls"),
             openh264_path: dir.join("none"),
             web_dir: web,
@@ -1182,14 +1287,14 @@ pub(crate) mod tests {
             let (c, k) = operator_pair(&dir);
             (Some((c.clone(), k)), c)
         } else {
-            tls::server_config(None, &tls_dir).unwrap(); // makes the pair the test trusts
+            tls::server_config(None, &tls_dir, &cfg.listen).unwrap(); // makes the pair the test trusts
             (None, tls_dir.join("cert.pem"))
         };
         let cfg = Config { tls_cert, ..cfg };
         let listener = if cfg.webtransport {
             tcp_and_udp().await.0 // the UDP socket is dropped here, for serve to bind
         } else {
-            TcpListener::bind(cfg.listen).await.unwrap()
+            TcpListener::bind(cfg.listen[0]).await.unwrap()
         };
         let addr = listener.local_addr().unwrap();
         tokio::spawn(serve(
@@ -1205,19 +1310,22 @@ pub(crate) mod tests {
         }
     }
 
-    /// An operator's certificate and key for `localhost`, written under `dir`. Valid for under
-    /// 14 days, so a WebTransport client may pin it by hash.
-    ///
-    /// Written with `std::fs`, complete on return (#1529). wtransport's `store_pemfile` writes
-    /// through a `tokio::fs::File` it never flushes, so its write could still be pending when
-    /// the client and the server read the file: an empty chain ("peer sent no certificates"),
-    /// whose server then closed its listener, or a client trusting nothing (`UnknownIssuer`).
+    /// An operator's certificate and key for `localhost` (ECDSA P-256), written under `dir`, complete on return.
+    /// Valid for under 14 days, so a WebTransport client may pin it by hash.
     fn operator_pair(dir: &Path) -> (PathBuf, PathBuf) {
-        let id = Identity::self_signed(["localhost"]).unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::hours(1);
+        params.not_after = params.not_before + time::Duration::days(13);
+        let key = rcgen::KeyPair::generate().unwrap();
         let (c, k) = (dir.join("op-cert.pem"), dir.join("op-key.pem"));
-        let chain = id.certificate_chain().as_slice().iter();
-        fs::write(&c, chain.map(|c| c.to_pem()).collect::<String>()).unwrap();
-        fs::write(&k, id.private_key().to_secret_pem()).unwrap();
+        fs::write(&c, params.self_signed(&key).unwrap().pem()).unwrap();
+        fs::write(&k, key.serialize_pem()).unwrap();
+        // jdvd refuses a key that group or others can use.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&k, fs::Permissions::from_mode(0o600)).unwrap();
+        }
         (c, k)
     }
 
@@ -1719,7 +1827,7 @@ pub(crate) mod tests {
             web_uid: me().wrapping_add(1),
             ..cfg
         };
-        let listener = TcpListener::bind(cfg.listen).await.unwrap();
+        let listener = TcpListener::bind(cfg.listen[0]).await.unwrap();
         let pam = Pam::new(Arc::new(TestPam));
         let refused = serve(listener, cfg, Unsupported, pam);
         let e = tokio::time::timeout(Duration::from_secs(5), refused)
@@ -1745,10 +1853,10 @@ pub(crate) mod tests {
             ..config(&dir, &[])
         };
         let called = AtomicBool::new(false);
-        let listener = TcpListener::bind(cfg.listen).await.unwrap();
+        let listener = TcpListener::bind(cfg.listen[0]).await.unwrap();
         let pam = Pam::new(Arc::new(TestPam));
         let e = serve_with(
-            listener,
+            vec![listener],
             None,
             refused,
             Unsupported,
@@ -1763,18 +1871,160 @@ pub(crate) mod tests {
         );
         let (go, stop) = oneshot::channel::<()>();
         let go = std::cell::Cell::new(Some(go));
-        let listener = TcpListener::bind(cfg.listen).await.unwrap();
+        let listener = TcpListener::bind(cfg.listen[0]).await.unwrap();
         let pam = Pam::new(Arc::new(TestPam));
         let ready = || {
             called.store(true, Ordering::Relaxed);
             drop(go.take());
         };
         let stop = async { drop(stop.await) };
-        let served = serve_with(listener, None, cfg, Unsupported, pam, stop, ready);
+        let served = serve_with(vec![listener], None, cfg, Unsupported, pam, stop, ready);
         let served = tokio::time::timeout(Duration::from_secs(5), served).await;
         served.expect("stopped at once").expect("served");
         assert!(called.load(Ordering::Relaxed), "ready after the load");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every listen address is served: two addresses both answer `/`, and the stop closes both.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_listen_addresses_both_answer() {
+        let dir = std::env::temp_dir().join(format!("jdvd-server-two-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = config(&dir, &[]);
+        tls::server_config(None, &cfg.tls_dir, &cfg.listen).unwrap(); // makes the pair the test trusts
+        let client = trusting(&cfg.tls_dir.join("cert.pem"));
+        let lo: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let listeners = bind_all(&[lo, lo], true, TcpListener::bind).await.unwrap();
+        let addrs: Vec<_> = listeners.iter().map(|l| l.local_addr().unwrap()).collect();
+        assert_eq!(addrs.len(), 2);
+        let (go, stop) = oneshot::channel::<()>();
+        let stop = async { drop(stop.await) };
+        let pam = Pam::new(Arc::new(TestPam));
+        let served = serve_with(listeners, None, cfg, Unsupported, pam, stop, || {});
+        let served = tokio::spawn(served);
+        for &addr in &addrs {
+            let (client, dir) = (client.clone(), dir.clone());
+            let res = send(&Fx { addr, client, dir }, "GET /", "", "").await;
+            assert!(res.starts_with("http/1.1 200"), "{addr}: {res}");
+        }
+        drop(go);
+        served.await.unwrap().unwrap();
+        for addr in addrs {
+            let e = TcpStream::connect(addr).await.unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused, "{addr}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The IPv4 and the IPv6 wildcard address bind on one port, as `--listen` may name them, and both answer: an
+    /// IPv6 listener takes IPv6 only, whatever the host's setting.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn both_wildcard_addresses_bind_on_one_port() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        // A host with no IPv6 has nothing to bind here.
+        if std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("jdvd-server-any-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = config(&dir, &[]);
+        tls::server_config(None, &cfg.tls_dir, &cfg.listen).unwrap(); // makes the pair the test trusts
+        let client = trusting(&cfg.tls_dir.join("cert.pem"));
+        let v4 = bind_tcp((Ipv4Addr::UNSPECIFIED, 0).into()).await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let v6 = [(Ipv6Addr::UNSPECIFIED, port).into()];
+        let mut listeners = bind_all(&v6, true, bind_tcp).await.unwrap();
+        listeners.push(v4);
+        let (pam, stop) = (Pam::new(Arc::new(TestPam)), std::future::pending());
+        tokio::spawn(serve_with(
+            listeners,
+            None,
+            cfg,
+            Unsupported,
+            pam,
+            stop,
+            || {},
+        ));
+        for ip in [
+            IpAddr::from(Ipv4Addr::LOCALHOST),
+            Ipv6Addr::LOCALHOST.into(),
+        ] {
+            let (addr, client, dir) = ((ip, port).into(), client.clone(), dir.clone());
+            let res = send(&Fx { addr, client, dir }, "GET /", "", "").await;
+            assert!(res.starts_with("http/1.1 200"), "{ip}: {res}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An address already in use fails the start with that address in the error, and the address bound before
+    /// it is not left listening.
+    #[tokio::test]
+    async fn an_address_in_use_fails_the_start_and_nothing_stays_bound() {
+        let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let taken = taken.local_addr().unwrap();
+        let free: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let seen = Mutex::new(Vec::new());
+        let bind = async |a| {
+            let l = TcpListener::bind(a).await?;
+            lock(&seen).push(l.local_addr()?);
+            Ok(l)
+        };
+        let e = bind_all(&[free, taken], true, bind).await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AddrInUse);
+        let named = format!("cannot listen on {taken}: ");
+        assert!(e.to_string().starts_with(&named), "{e}");
+        let first = lock(&seen)[0];
+        let e = TcpStream::connect(first).await.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused);
+    }
+
+    /// With no `--listen`, an IPv6 loopback address that won't bind is a warning and the IPv4 one serves alone;
+    /// the same failure of an address the operator gave is fatal and names it.
+    #[tokio::test]
+    async fn the_defaults_ipv6_failure_is_not_fatal() {
+        let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0));
+        let listen = ["127.0.0.1:0".parse().unwrap(), v6];
+        let absent = || io::Error::from(io::ErrorKind::AddrNotAvailable);
+        let no_v6 = async |a: SocketAddr| match a.is_ipv6() {
+            true => Err(absent()),
+            false => TcpListener::bind(a).await,
+        };
+        crate::log::capture::start();
+        let bound = bind_all(&listen, false, &no_v6).await.unwrap();
+        assert_eq!(bound.len(), 1);
+        let warning = format!(
+            "WARN jdv::net: cannot listen on {v6}: {}; serving without it",
+            absent()
+        );
+        assert_eq!(crate::log::capture::take()[0], warning);
+        let e = bind_all(&listen, true, &no_v6).await.unwrap_err();
+        assert!(e.to_string().contains(&v6.to_string()), "{e}");
+    }
+
+    /// The start names each address it listens on, and says how to accept remote connections when every one is
+    /// loopback.
+    #[tokio::test]
+    async fn the_start_logs_each_address_and_says_when_all_are_loopback() {
+        let lo: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let line = |l: &TcpListener| {
+            let addr = l.local_addr().unwrap();
+            format!("INFO jdv::net: listening on tcp {addr}")
+        };
+        crate::log::capture::start();
+        let bound = bind_all(&[lo, lo], true, TcpListener::bind).await.unwrap();
+        let mut want: Vec<String> = bound.iter().map(line).collect();
+        assert_eq!(want.len(), 2);
+        want.push(
+            "INFO jdv::net: every listen address is loopback: --listen ADDR:PORT accepts remote connections"
+                .to_owned(),
+        );
+        assert_eq!(crate::log::capture::take(), want);
+        let any: SocketAddr = "0.0.0.0:0".parse().unwrap();
+        let bound = bind_all(&[lo, any], true, TcpListener::bind).await.unwrap();
+        let want: Vec<String> = bound.iter().map(line).collect();
+        assert_eq!(crate::log::capture::take(), want);
     }
 
     /// A server with the operator's pair, `--webtransport` `on` or off.
@@ -1816,6 +2066,7 @@ pub(crate) mod tests {
 
     /// On, UDP is bound on the TCP listener's address and port, and a loopback client
     /// pinned to the operator's certificate reaches `welcome` through `serve`.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn on_binds_udp_on_the_tcp_port() {
@@ -1827,6 +2078,7 @@ pub(crate) mod tests {
     }
 
     /// The SHA-256 of the operator's certificate in `f`.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     async fn op_hash(f: &Fx) -> wtransport::tls::Sha256Digest {
         let (c, k) = (f.dir.join("op-cert.pem"), f.dir.join("op-key.pem"));
@@ -1835,6 +2087,7 @@ pub(crate) mod tests {
     }
 
     /// A loopback client pinned to `hash` reaches `welcome` through `serve` with `tok`.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     async fn welcome_pinned(f: &Fx, tok: &[u8; 32], hash: wtransport::tls::Sha256Digest) {
         use crate::wt_conn::tests::{AUTH, Wt, msg, welcomed};
@@ -1853,6 +2106,7 @@ pub(crate) mod tests {
     }
 
     /// The hashes `/transports` names, decoded.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     async fn pinned_hashes(f: &Fx) -> Vec<[u8; 32]> {
         let res = send_raw(f, "GET /transports", "", "").await;
@@ -1869,6 +2123,7 @@ pub(crate) mod tests {
 
     /// Without the operator's pair the QUIC listener serves a pinned
     /// certificate, `/transports` names its hash, and a client pinned to it reaches `welcome`.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn self_signed_mode_reaches_welcome() {
@@ -1885,15 +2140,55 @@ pub(crate) mod tests {
         welcome_pinned(&f, &tok, hashes[0].into()).await;
     }
 
+    /// With two listen addresses WebTransport is on both: `/transports` names the one pinned certificate, and a
+    /// session reaches `welcome` on each address's UDP port.
+    #[cfg(feature = "webtransport")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn webtransport_is_served_on_every_listen_address() {
+        let dir = std::env::temp_dir().join(format!("jdvd-server-wt-two-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = Config {
+            webtransport: true,
+            ..config(&dir, &[])
+        };
+        tls::server_config(None, &cfg.tls_dir, &cfg.listen).unwrap(); // makes the pair the test trusts
+        let client = trusting(&cfg.tls_dir.join("cert.pem"));
+        // Each UDP socket is dropped here, for the start to bind.
+        let listeners = vec![tcp_and_udp().await.0, tcp_and_udp().await.0];
+        let addrs: Vec<_> = listeners.iter().map(|l| l.local_addr().unwrap()).collect();
+        let pam = Pam::new(Arc::new(TestPam));
+        let stop = std::future::pending();
+        tokio::spawn(serve_with(
+            listeners,
+            None,
+            cfg,
+            Unsupported,
+            pam,
+            stop,
+            || {},
+        ));
+        for addr in addrs {
+            let (client, dir) = (client.clone(), dir.clone());
+            let f = Fx { addr, client, dir };
+            let tok = token(&f).await;
+            let hashes = pinned_hashes(&f).await;
+            assert_eq!(hashes.len(), 1, "{addr}");
+            welcome_pinned(&f, &tok, hashes[0].into()).await;
+        }
+    }
+
     /// The operator's certificate is not pinned and never replaced: eight days on,
     /// `/transports` names no hash and the listener still serves the operator's certificate.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn no_rotation_with_the_operator_certificate() {
         let f = wt_start("no-rotation", true).await;
         let (c, k) = (f.dir.join("op-cert.pem"), f.dir.join("op-key.pem"));
         let addr = "127.0.0.1:0".parse().unwrap();
-        let (_, rotation) = wt_endpoint(addr, Some((&c, &k))).await.unwrap();
+        let made = wt_server::endpoints(&[addr], true, Some((&c, &k))).await;
+        let (_, rotation) = made.unwrap();
         assert!(rotation.is_none());
         token(&f).await;
         tokio::time::pause();
@@ -1927,6 +2222,7 @@ pub(crate) mod tests {
     }
 
     /// On, with the operator's certificate, the list is empty.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn transports_empty_list_with_operator_cert() {
@@ -2012,6 +2308,7 @@ pub(crate) mod tests {
     }
 
     /// A UDP port already held refuses the start, naming it, with status 2.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn udp_bind_failure_is_status_2() {
@@ -2034,6 +2331,60 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(no_restart(&e), "{e}");
         assert!(e.to_string().contains(&format!("udp {addr}")), "{e}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A build without WebTransport that is handed `webtransport: true` refuses the start, with status 2:
+    /// main.rs refuses the flag first, and this is behind it.
+    #[cfg(not(feature = "webtransport"))]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn webtransport_on_is_refused_in_a_build_without_it() {
+        let dir = std::env::temp_dir().join(format!("jdvd-server-no-wt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = Config {
+            webtransport: true,
+            ..config(&dir, &[])
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refused = serve(listener, cfg, Unsupported, Pam::new(Arc::new(TestPam)));
+        let e = tokio::time::timeout(Duration::from_secs(5), refused)
+            .await
+            .expect("refused at once")
+            .unwrap_err();
+        assert!(no_restart(&e), "{e}");
+        let why = "--webtransport on: this build has no WebTransport";
+        assert_eq!(e.to_string(), why);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A key that others can use refuses the start with status 2, which the unit doesn't restart on: started
+    /// again, it would only be refused again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_key_is_status_2() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("jdvd-server-key-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = config(&dir, &[]);
+        let (c, k) = operator_pair(&dir);
+        fs::set_permissions(&k, fs::Permissions::from_mode(0o644)).unwrap();
+        let cfg = Config {
+            tls_cert: Some((c, k.clone())),
+            ..cfg
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refused = serve(listener, cfg, Unsupported, Pam::new(Arc::new(TestPam)));
+        let e = tokio::time::timeout(Duration::from_secs(5), refused)
+            .await
+            .expect("refused at once")
+            .unwrap_err();
+        assert!(no_restart(&e), "{e}");
+        let why = format!(
+            "TLS key {} has group or other permission bits (mode 0644)",
+            k.display()
+        );
+        assert!(e.to_string().contains(&why), "{e}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2278,8 +2629,7 @@ pub(crate) mod tests {
         let acceptor = TlsAcceptor::from(tls::test_config(&dir.join("tls")));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let stop = std::future::pending();
-        tokio::spawn(accept_tcp(listener, sh.clone(), acceptor, stop));
+        tokio::spawn(accept_tcp(listener, sh.clone(), acceptor));
         (sh, addr)
     }
 
@@ -2337,6 +2687,7 @@ pub(crate) mod tests {
 
     /// An attempt that gets a Retry is counted nowhere and logged
     /// nowhere, then or in the minute's line.
+    #[cfg(feature = "webtransport")]
     #[tokio::test]
     async fn retries_are_not_logged() {
         use wtransport::{ClientConfig, endpoint::IncomingSession};
@@ -2370,6 +2721,7 @@ pub(crate) mod tests {
 
     /// One info line at start names the UDP address; the listener's lines say nothing
     /// of the key, and no line holds any of it. (tls.rs's mode warning names the key's path.)
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn start_line_names_the_address() {
@@ -2386,6 +2738,31 @@ pub(crate) mod tests {
         assert!(!body.is_empty());
         let keyless = |l: &String| !l.contains("PRIVATE") && body.iter().all(|b| !l.contains(b));
         assert!(lines.iter().all(keyless), "{lines:?}");
+    }
+
+    /// The start logs the fingerprint once, and it is the SHA-256 of the certificate a client is served: the
+    /// built-in one, then an operator's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_start_logs_the_fingerprint_of_the_certificate_served() {
+        use sha2::{Digest, Sha256};
+        for (operator, tail) in [(false, " (built-in)"), (true, "")] {
+            crate::log::capture::start();
+            let f = start(&format!("fingerprint-{operator}"), operator).await;
+            let t = connect(&f).await;
+            let served = t.get_ref().1.peer_certificates().unwrap()[0].to_vec();
+            let digits: String = Sha256::digest(&served)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let lines = crate::log::capture::take();
+            let logged: Vec<_> = lines
+                .iter()
+                .filter(|l| l.contains("certificate sha256"))
+                .collect();
+            let want = format!("INFO jdv::tls: certificate sha256 {digits}{tail}");
+            assert_eq!(logged, [&want], "{lines:?}");
+        }
     }
 
     #[cfg(unix)]
@@ -2590,6 +2967,8 @@ pub(crate) mod tests {
             licenses: Vec::new(),
             transports: None,
             origin: Origin::now(),
+            #[cfg(unix)]
+            cert_sha256: "".into(),
         });
         let (mut t, stream) = tokio::io::duplex(64);
         let ip = IpAddr::from([127, 0, 0, 1]);

@@ -19,6 +19,7 @@ const CHECKS: &[&str] = &[
     "6-listen",
     "7-sign-in",
     "tls",
+    "listen",
     "restart-held",
     "restart-done",
     "stays-stopped",
@@ -173,6 +174,62 @@ fn each_scenario_makes_the_tables_install_and_upgrade_calls_in_order() {
             stdout.contains(&format!("UPGRADE {scenario} purge-jollydv PASS")),
             "{scenario}: {stdout}"
         );
+    }
+}
+
+/// The `listen` check: the unit serves loopback only, a jdvd started since the upgrade began logged the line on
+/// `--listen`, and the admin's options are still in the defaults file.
+#[test]
+fn the_listen_check_wants_loopback_only_the_journals_line_and_the_admins_options() {
+    let check = |listen: &str, journal: &str, kept: &str| {
+        let t = TempDir::new();
+        fakes(&t, "");
+        fake_tool(&t, "jdv", "");
+        fake_tool(&t, "ss", &format!("echo 'LISTEN 0 128 {listen} 0.0.0.0:*'"));
+        fake_tool(
+            &t,
+            "journalctl",
+            &format!("echo 'INFO jdv::net: {journal}'"),
+        );
+        let body = format!(
+            "defaults=$PWD/jdvd; echo {kept} >jdvd; since='the upgrade'\ncheck_loopback; echo \"$?:$why\""
+        );
+        let (stdout, log, _) = run(&t, "check_loopback", &body);
+        let journal = "journalctl -u jdvd.service --since the upgrade --no-pager -o cat\n";
+        assert!(log.contains(journal) || !listen.starts_with("127"), "{log}");
+        stdout
+    };
+    let line = "every listen address is loopback: --listen ADDR:PORT accepts remote connections";
+    let v4 = "127.0.0.1:8443";
+    assert_eq!(check(v4, line, "\"$opts\""), "0:\n");
+    let why = "8443 listens on 0.0.0.0:8443, not on loopback only";
+    assert_eq!(
+        check("0.0.0.0:8443", line, "\"$opts\""),
+        format!("1:{why}\n")
+    );
+    let why = "the journal doesn't say that --listen accepts remote connections";
+    assert_eq!(check(v4, "listening", "\"$opts\""), format!("1:{why}\n"));
+    assert!(check(v4, line, "JDVD_OPTS=").starts_with("1:the admin's JDVD_OPTS is gone from "));
+}
+
+/// Each scenario reports `listen` once the upgraded jdvd runs (in `both`, after the held restart is made), from
+/// the time its upgrade began.
+#[test]
+fn each_scenario_reports_listen_after_the_upgrades_restart() {
+    for scenario in SCENARIOS {
+        let t = TempDir::new();
+        fakes(&t, "");
+        let body = format!(
+            "check_loopback() {{ [ -n \"$since\" ] || fail 'no time'; }}\nmain OLD NEW TRANS DATA {scenario}"
+        );
+        let (stdout, _, _) = run(&t, "check_loopback", &body);
+        let at = |check: &str| stdout.find(&format!("UPGRADE {scenario} {check} PASS"));
+        let (listen, purge) = (at("listen"), at("purge-jdv"));
+        assert!(
+            listen.is_some() && at("tls") < listen && listen < purge,
+            "{stdout}"
+        );
+        assert!(at("restart-done") < listen, "{stdout}");
     }
 }
 

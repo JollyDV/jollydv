@@ -238,6 +238,71 @@ fn the_session_check_attaches_as_the_login_user_and_closes_its_session() {
     );
 }
 
+/// What `check_listen` meets, as `name:body` fakes: a jdvd that follows the defaults file `./jdvd` as the real one
+/// does. It serves loopback (or `$LISTEN`) unless the file names an address, refuses a named address without
+/// `--self-signed-ok` (unless `$BAD` is set), logs `$LOGGED` as its fingerprint and serves `$SERVED`.
+const LISTEN_FAKES: &str = r#"hostname:echo "$ADDR "
+date:echo now
+jdv:
+curl:printf 200
+systemctl:case $1 in restart) s=active; [ -n "$BAD" ] || ! grep -q -e --listen jdvd || grep -q -e --self-signed-ok jdvd || s=failed; echo $s >state ;; is-failed) grep -q failed state ;; esac
+ss:grep -q active state || exit 0; a=$(sed -n 's/.*--listen \([^ "]*\).*/\1/p' jdvd); echo "LISTEN 0 128 ${a:-$LISTEN} 0.0.0.0:*"
+journalctl:echo "INFO jdv::tls: certificate sha256 $LOGGED (built-in)"; ! grep -q failed state || echo 'jdvd: give --tls-cert with --tls-key, or --self-signed-ok'"#;
+
+/// The listen check: loopback only and the logged fingerprint is the served one; then, on the container's own
+/// address, no start without a certificate or `--self-signed-ok`, a start that answers with it, and the shipped
+/// defaults back at the end, whatever happened.
+#[test]
+fn the_listen_check_exposes_only_with_the_operators_word_and_restores_the_defaults() {
+    let addr = [192, 0, 2, 10].map(|n: u8| n.to_string()).join(".");
+    let digits = "0123456789abcdef".repeat(4);
+    let run = |envs: &[(&str, &str)]| {
+        let t = TempDir::new();
+        for (name, body) in LISTEN_FAKES.lines().map(|l| l.split_once(':').unwrap()) {
+            fake_tool(&t, name, body);
+        }
+        let base = [
+            ("ADDR", addr.as_str()),
+            ("LISTEN", "127.0.0.1:8443"),
+            ("LOGGED", digits.as_str()),
+            ("SERVED", digits.as_str()),
+        ];
+        let body = "defaults=$PWD/jdvd; sleep() { :; }; echo 'JDVD_OPTS=\"\"' >jdvd; echo active >state\n\
+                    served_sha256() { echo \"$SERVED\"; }\n\
+                    check_listen; echo \"$?:$why\"; cat jdvd state";
+        let stdout = sourced(&t, body, &[&base[..], envs].concat());
+        let log = fs::read_to_string(t.path().join("calls.log")).unwrap();
+        (stdout, log)
+    };
+    let restored = "JDVD_OPTS=\"\"\nactive\n";
+    let (stdout, log) = run(&[]);
+    assert_eq!(stdout, format!("0:\n{restored}"), "{log}");
+    let served = format!("curl -ksS -o /dev/null -w %{{http_code}} https://{addr}:8443/");
+    assert!(log.contains(&served), "{log}");
+    assert_eq!(
+        log.matches("systemctl restart jdvd.service").count(),
+        3,
+        "{log}"
+    );
+    let v6 = format!("[{}]:8443", std::net::Ipv6Addr::LOCALHOST);
+    assert_eq!(run(&[("LISTEN", &v6)]).0, format!("0:\n{restored}"));
+    // Every address, not loopback: refused before the defaults are touched.
+    for all in ["0.0.0.0:8443", "*:8443"] {
+        let (stdout, log) = run(&[("LISTEN", all)]);
+        let why = format!("8443 listens on {all}, not on loopback only");
+        assert_eq!(stdout, format!("1:{why}\n{restored}"), "{log}");
+        assert!(!log.contains("restart"), "{log}");
+    }
+    let other = "f".repeat(64);
+    let (stdout, _) = run(&[("SERVED", &other)]);
+    let why = format!("the journal says {digits}, the port serves {other}");
+    assert_eq!(stdout, format!("1:{why}\n{restored}"));
+    // A jdvd that starts on the address with neither a certificate nor the flag.
+    let (stdout, log) = run(&[("BAD", "1")]);
+    let why = format!("jdvd started on {addr} with no certificate and no --self-signed-ok");
+    assert_eq!(stdout, format!("1:{why}\n{restored}"), "{log}");
+}
+
 #[test]
 fn both_scripts_parse() {
     for name in ["run-install-test.sh", "test-install.sh"] {

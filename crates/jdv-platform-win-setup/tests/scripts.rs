@@ -43,6 +43,7 @@ fn each_required_line_is_there() {
         "[ValidateSet('Trust', 'Off')] [string] $VirtualDisplay",
         "[string[]] $RemoteAddress",
         "[string] $JdvdArgs",
+        "[switch] $SelfSignedOk",
         "@('install', '--source', $PSScriptRoot)",
         "try { & $setup @setupArgs } catch {",
     ] {
@@ -148,7 +149,7 @@ fn every_list(text: &str) -> Vec<Vec<String>> {
 
 #[test]
 fn each_argument_list_is_accepted_by_the_parser() {
-    for (text, count, command) in [(INSTALL, 32, "install"), (UNINSTALL, 4, "uninstall")] {
+    for (text, count, command) in [(INSTALL, 64, "install"), (UNINSTALL, 4, "uninstall")] {
         let lists = every_list(text);
         assert_eq!(
             lists.len(),
@@ -201,6 +202,45 @@ fn each_switch_maps_to_its_flag() {
     assert_eq!(lists(INSTALL).1.last(), Some(&switch("$Yes", "--yes")));
     let uninstall = [switch("$Purge", "--purge"), switch("$Yes", "--yes")];
     assert_eq!(lists(UNINSTALL).1, uninstall);
+}
+
+/// `-SelfSignedOk` is listed in the header and reaches `jdv-setup` as `--self-signed-ok`; a list without it is
+/// what the script built before the switch.
+#[test]
+fn self_signed_ok_is_listed_and_passed() {
+    let header: Vec<&str> = INSTALL.lines().take_while(|l| l.starts_with('#')).collect();
+    assert!(header.join(" ").contains("[-SelfSignedOk]"), "{header:?}");
+    let (_, added) = lists(INSTALL);
+    let ours: Vec<_> = added
+        .iter()
+        .filter(|(guard, _)| guard == "$SelfSignedOk")
+        .collect();
+    assert_eq!(
+        ours,
+        [&(
+            "$SelfSignedOk".to_owned(),
+            vec!["--self-signed-ok".to_owned()]
+        )]
+    );
+    assert_eq!(
+        INSTALL.matches("--self-signed-ok").count(),
+        1,
+        "only under its guard"
+    );
+    let lists = every_list(INSTALL);
+    for list in &lists {
+        let given = list.iter().any(|t| t == "--self-signed-ok");
+        let parsed = parse(list.iter().cloned());
+        assert!(
+            matches!(parsed, Ok(Command::Install { self_signed_ok, .. }) if self_signed_ok == given),
+            "{list:?}"
+        );
+    }
+    let before: Vec<_> = lists
+        .iter()
+        .filter(|l| !l.iter().any(|t| t == "--self-signed-ok"))
+        .collect();
+    assert_eq!(before.len(), 32, "every list the script built before");
 }
 
 /// `-VirtualDisplay Trust|Off` is listed in the header, and reaches `jdv-setup` as

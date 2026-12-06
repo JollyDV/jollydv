@@ -1,20 +1,24 @@
-//! The service's command line, `-JdvdArgs` and `-RemoteAddress`.
+//! The service's command line, `-JdvdArgs`, `-SelfSignedOk` and `-RemoteAddress`.
 //!
 //! Paths are Windows paths handled as text. `-JdvdArgs` is split on spaces, as `JDVD_OPTS` is on Linux, so a value
 //! can't hold one, and it may not hold a quote: the operator's tokens then go into the command line as they are.
+//! The service serves every IPv4 address (the firewall rule's scope is what limits a Windows host), which `jdvd`
+//! does only on an operator's certificate or with [`SELF_SIGNED_OK`]: [`certified`] wants one of the two.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 
 use crate::names;
 
-/// Why `-JdvdArgs` or `-RemoteAddress` was refused, before any change.
+/// Why `-JdvdArgs` or `-RemoteAddress` was refused, or the command line they make, before any change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgsError {
     /// A `-JdvdArgs` token is refused.
     Token { token: String, reason: &'static str },
     /// A `-RemoteAddress` item is refused.
     Scope { item: String, reason: &'static str },
+    /// The command line would hold neither a certificate nor [`SELF_SIGNED_OK`].
+    NoCertificate,
 }
 
 impl fmt::Display for ArgsError {
@@ -22,6 +26,10 @@ impl fmt::Display for ArgsError {
         match self {
             Self::Token { token, reason } => write!(f, "-JdvdArgs token {token:?}: {reason}"),
             Self::Scope { item, reason } => write!(f, "-RemoteAddress item {item:?}: {reason}"),
+            Self::NoCertificate => f.write_str(
+                "the service's command line holds no certificate: give --tls-cert and --tls-key in -JdvdArgs, or \
+                 -SelfSignedOk to serve on the built-in self-signed one; new -JdvdArgs replace an earlier -SelfSignedOk",
+            ),
         }
     }
 }
@@ -54,8 +62,9 @@ impl Scope {
     }
 }
 
-/// `jdvd.exe`'s command line: our quoted paths, `--data-dir` and the data directory,
-/// then the operator's tokens, and no mode argument (a service by default). `operator` is [`parse_jdvd_args`]'s output.
+/// `jdvd.exe`'s command line: our quoted paths, `--listen` for every IPv4 address on the port unless the operator's
+/// tokens hold a `--listen`, `--data-dir` and the data directory, then the operator's tokens, and no mode argument
+/// (a service by default). `operator` is [`certified`]'s output.
 pub fn command_line(install_dir: &str, data_dir: &str, operator: &[String]) -> String {
     build(install_dir, data_dir, names::DATA_DIR_ARG, operator)
 }
@@ -69,6 +78,12 @@ fn build(install_dir: &str, data_dir: &str, data_arg: Option<&str>, operator: &[
         ("--openh264-path", "openh264.dll"),
     ] {
         line.push_str(&format!(" {flag} {}", quote(&format!(r"{dir}\{file}"))));
+    }
+    // Every IPv4 address, unless the operator names where to listen. Quoted as our paths are: what follows the
+    // last quote is the operator's, which is how the plan records `-JdvdArgs`.
+    if !operator.iter().any(|t| t == LISTEN) {
+        let all = format!("{}:{}", Ipv4Addr::UNSPECIFIED, names::PORT);
+        line.push_str(&format!(" {LISTEN} {}", quote(&all)));
     }
     if let Some(arg) = data_arg {
         line.push_str(&format!(" {arg} {}", quote(data_dir)));
@@ -84,6 +99,27 @@ fn build(install_dir: &str, data_dir: &str, data_arg: Option<&str>, operator: &[
 fn quote(s: &str) -> String {
     let trailing = s.len() - s.trim_end_matches('\\').len();
     format!("\"{s}{}\"", "\\".repeat(trailing))
+}
+
+/// `jdvd`'s flag that accepts its built-in self-signed certificate beyond loopback: `-SelfSignedOk` adds it.
+pub const SELF_SIGNED_OK: &str = "--self-signed-ok";
+
+/// `jdvd`'s flag for an address to serve on.
+const LISTEN: &str = "--listen";
+
+/// The operator's tokens as the service gets them and the manifest records them: with [`SELF_SIGNED_OK`] added,
+/// last, when `-SelfSignedOk` is given (`accepted`) and they don't hold it. Tokens that would hold neither it nor
+/// `--tls-cert` are refused: `jdvd` wouldn't start.
+pub fn certified(mut tokens: Vec<String>, accepted: bool) -> Result<Vec<String>, ArgsError> {
+    let holds = |tokens: &[String], flag: &str| tokens.iter().any(|t| t == flag);
+    if accepted && !holds(&tokens, SELF_SIGNED_OK) {
+        tokens.push(SELF_SIGNED_OK.to_owned());
+    }
+    if holds(&tokens, "--tls-cert") || holds(&tokens, SELF_SIGNED_OK) {
+        Ok(tokens)
+    } else {
+        Err(ArgsError::NoCertificate)
+    }
 }
 
 /// `-JdvdArgs` split on spaces; refuses a quote, a control character and an argument the installer sets itself or
@@ -232,7 +268,9 @@ mod tests {
         let op = vec!["--max-fps".to_owned(), "30".to_owned()];
         let line = super::build(r"C:\P F\jdv\", r"C:\P D\jdv", Some("--data-dir"), &op);
         assert!(
-            line.ends_with(r#"openh264.dll" --data-dir "C:\P D\jdv" --max-fps 30"#),
+            line.ends_with(
+                r#"openh264.dll" --listen "0.0.0.0:8443" --data-dir "C:\P D\jdv" --max-fps 30"#
+            ),
             "{line}"
         );
         assert!(line.starts_with(r#""C:\P F\jdv\jdvd.exe""#), "{line}");

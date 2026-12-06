@@ -122,8 +122,9 @@ With no codec in common, the connection ends with `error unsupported`.
 By default JollyDV uses one WebSocket over TLS on TCP port 8443, the same port that serves the page. On TCP the channels share
 one stream, so jdvd gives each channel its own bounded queue and a priority, which is prioritisation, not isolation.
 The `Transport` trait in `jdv-transport` hides the connection from the rest of jdvd. WebTransport over QUIC is a
-second implementation of the same trait. It exists behind `--webtransport on` (off by default), on UDP port 8443:
-the live stream carries the interactive channels, and separate bulk streams carry the bulk ones, so a slow transfer
+second implementation of the same trait. It exists in a build with the Cargo feature `webtransport`, which the
+packages and the release builds leave out, behind `--webtransport on` (off by default), on UDP port 8443: the live
+stream carries the interactive channels, and separate bulk streams carry the bulk ones, so a slow transfer
 does not hold up the live stream. The message format is the same, and the page falls back to
 WebSocket when WebTransport is unavailable.
 

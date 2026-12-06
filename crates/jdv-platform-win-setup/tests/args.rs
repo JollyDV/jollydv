@@ -35,14 +35,15 @@ fn paths_with_spaces_are_quoted_once_and_tokens_kept_in_order() {
             r#" --web-dir "C:\Program Files\JollyDV\web""#,
             r#" --agent-path "C:\Program Files\JollyDV\jdv-agent.exe""#,
             r#" --openh264-path "C:\Program Files\JollyDV\openh264.dll""#,
+            r#" --listen "0.0.0.0:8443""#,
             r#" --data-dir "C:\Program Data\JollyDV""#,
             r" --tls-cert C:\certs\a.pem --tls-key C:\certs\a.key --max-fps 30",
         )
     );
     assert_eq!(
         line.matches('"').count(),
-        10,
-        "each of our five paths quoted once"
+        12,
+        "each of our five paths and the listen address quoted once"
     );
 }
 
@@ -58,6 +59,63 @@ fn the_data_argument_and_no_mode() {
     // The installer sets it, so -JdvdArgs may not.
     for s in [r"--data-dir C:\x", r"--data-dir=C:\x"] {
         assert!(args::parse_jdvd_args(s).is_err(), "{s}");
+    }
+}
+
+/// The installer's own `--listen` is every IPv4 address on the port, quoted as its paths are; the operator's
+/// `--listen` replaces it.
+#[test]
+fn the_installer_writes_listen_unless_the_operator_does() {
+    let ours = r#" --listen "0.0.0.0:8443" --data-dir "#;
+    for op in [toks(&[]), toks(&["--max-fps", "30"])] {
+        let line = args::command_line(INSTALL, DATA, &op);
+        assert!(line.contains(ours), "{line}");
+    }
+    let op = toks(&["--listen", "[::]:8443", "--tls-cert", "c", "--tls-key", "k"]);
+    let line = args::command_line(INSTALL, DATA, &op);
+    assert_eq!(line.matches("--listen").count(), 1, "{line}");
+    let tail = r#"JollyDV" --listen [::]:8443 --tls-cert c --tls-key k"#;
+    assert!(line.ends_with(tail), "{line}");
+}
+
+/// The tokens need `--tls-cert` or `--self-signed-ok`; `-SelfSignedOk` adds the second, once, and last.
+#[test]
+fn the_tokens_need_a_certificate_or_the_acceptance() {
+    let split = |s: &str| args::parse_jdvd_args(s).unwrap();
+    for none in ["", "--max-fps 30", "--tls-key k", "--listen 0.0.0.0:8443"] {
+        let refusal = args::certified(split(none), false).expect_err(none);
+        assert_eq!(refusal, ArgsError::NoCertificate);
+        let text = refusal.to_string();
+        assert!(
+            text.contains("--tls-cert") && text.contains("-SelfSignedOk"),
+            "{text}"
+        );
+        // True with the operator's own `--listen` too, and it says why an earlier acceptance may be gone.
+        let start = "the service's command line holds no certificate: ";
+        let end = "; new -JdvdArgs replace an earlier -SelfSignedOk";
+        assert!(text.starts_with(start) && text.ends_with(end), "{text}");
+    }
+    for kept in ["--tls-cert c --tls-key k", "--self-signed-ok --max-fps 30"] {
+        assert_eq!(args::certified(split(kept), false), Ok(split(kept)));
+    }
+    assert_eq!(args::SELF_SIGNED_OK, "--self-signed-ok");
+    for (given, want) in [
+        ("", "--self-signed-ok"),
+        ("--max-fps 30", "--max-fps 30 --self-signed-ok"),
+        (
+            "--self-signed-ok --max-fps 30",
+            "--self-signed-ok --max-fps 30",
+        ),
+        (
+            "--tls-cert c --tls-key k",
+            "--tls-cert c --tls-key k --self-signed-ok",
+        ),
+    ] {
+        assert_eq!(
+            args::certified(split(given), true),
+            Ok(split(want)),
+            "{given}"
+        );
     }
 }
 

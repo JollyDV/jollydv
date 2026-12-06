@@ -45,10 +45,18 @@ cargo test --workspace --locked
 cargo test -p jdv-agent --features tiles-off --locked
 cargo clippy -p jdvd --all-targets --features spike --locked -- -D warnings
 cargo test -p jdvd --features spike --locked
+cargo clippy -p jdv-transport --all-targets --features webtransport --locked -- -D warnings
+cargo test -p jdv-transport --features webtransport --locked
+cargo clippy -p jdvd --all-targets --features webtransport --locked -- -D warnings
+cargo test -p jdvd --features webtransport --locked
 cargo deny check
 git ls-files -z '*.sh' | xargs -0 -r shellcheck -S warning
 git ls-files -z '*.json' | xargs -0 -r -n1 jq -e . > /dev/null
 ```
+
+WebTransport is behind the Cargo feature `webtransport` of `jdv-transport` and `jdvd`, which is off by default: the
+packages and the release build leave it out, so the workspace commands above don't build it and the four
+`--features webtransport` lines do.
 
 The web client builds and tests in its own directory, and the behaviour suite's unit tests run in theirs:
 

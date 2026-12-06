@@ -3,6 +3,32 @@
 All notable changes to JollyDV are listed here. To install it, see
 [docs/INSTALL.md](docs/INSTALL.md). To use it, see [docs/USER-GUIDE.md](docs/USER-GUIDE.md).
 
+## v0.2.0 (unreleased)
+
+### Upgrading
+
+- **Linux: after the upgrade `jdvd` listens on loopback only**, until you set `--listen` in `/etc/default/jdvd`. To
+  serve other machines it also needs a certificate (`--tls-cert` and `--tls-key`) or `--self-signed-ok`; see "Let
+  other machines in" in [docs/INSTALL.md](docs/INSTALL.md). The first start after the upgrade makes a new
+  self-signed certificate, so browsers warn once more.
+- **Windows: an upgrade asks for `-SelfSignedOk` or a certificate.** The installer stops, before any change, until
+  you pass `-SelfSignedOk` or give `--tls-cert` in `-JdvdArgs`.
+
+### Linux
+
+- `--listen ADDR:PORT` sets the addresses `jdvd` serves on, and may be given more than once. The default is the
+  loopback addresses, port 8443.
+- The self-signed certificate names the host and the listen addresses, and `jdvd` logs the fingerprint of the
+  certificate it serves; `jdv status` prints it too.
+- `jdvd` refuses to start on a private key that its group or others can use, or that belongs to a user other than
+  root or the one `jdvd` runs as.
+- The packages and the release builds are made without WebTransport, and refuse `--webtransport on`. A build from
+  source with the Cargo feature `webtransport` has it, for testing.
+
+### Windows (preview)
+
+- The installer has the service listen on every IPv4 address (`--listen 0.0.0.0:8443`), and takes `-SelfSignedOk`.
+
 ## v0.2.0-beta.3 (unreleased)
 
 ### Linux

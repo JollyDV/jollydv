@@ -4,6 +4,14 @@
 # its last value, so a flag here overrides either of those. Values can't contain spaces.
 # A change takes effect at `systemctl restart jdvd`, which ends every session.
 #
+# After the install jdvd serves this machine only: it listens on the loopback addresses, port 8443. Two steps
+# let other machines in:
+#   1. --listen ADDR:PORT for each address to serve on, for example --listen 0.0.0.0:8443 for every IPv4 address.
+#   2. A certificate browsers can verify, with --tls-cert and --tls-key. Or --self-signed-ok, to accept jdvd's own
+#      self-signed certificate there: browsers then warn, and can't tell this host from an impostor.
+# With step 1 alone jdvd refuses to start, and its journal says why.
+# With neither step, jdvd serves the loopback addresses only.
+#
 # The flags, with their defaults:
 #   --agent-path PATH       the agent binary (the unit passes /usr/lib/jdv/jdv-agent)
 #   --session-worker-path PATH  each session's worker, root-owned (default: /usr/lib/jdv/jdv-session-worker)
@@ -11,8 +19,10 @@
 #   --max-bitrate-bps N     encoder bitrate ceiling (default: 10000000)
 #   --max-fps N             frame rate ceiling (default: 30)
 #   --idle-timeout SECS     end a session left unattended this long (default: off)
+#   --listen ADDR:PORT      an address and port to serve on; may be given more than once (default: loopback, port 8443)
 #   --tls-cert PATH         PEM certificate, with --tls-key (default: self-signed)
 #   --tls-key PATH          PEM private key, with --tls-cert
+#   --self-signed-ok        serve beyond loopback on the built-in self-signed certificate (default: refused)
 #   --openh264-path PATH    leave this alone: the agent and jdv-openh264 use the fixed path
 #                           /usr/lib/jdv/libopenh264.so, so pointing jdvd elsewhere makes it offer H.264
 #                           that the agent can't encode, or hide H.264 that it can.
@@ -25,10 +35,13 @@
 #   --file-quota-transfers N  file transfers per session per rolling hour, 1 to 10000 (default: 1000)
 #   --file-quota-gib N      GiB offered per session per rolling hour, 1 to 1024 (default: 16)
 #   --audio on|off          desktop sound to the browser; adds up to 96 kbit/s beside --max-bitrate-bps (default: on)
-#   --webtransport on|off   a second transport over UDP on the same port number (default: off; Linux only)
+#   --webtransport on|off   a second transport over UDP on the same port number (default: off; on is refused:
+#                           the package is built without WebTransport)
 #
-# Example, a certbot certificate:
-#   JDVD_OPTS="--tls-cert /etc/letsencrypt/live/example.org/fullchain.pem --tls-key /etc/letsencrypt/live/example.org/privkey.pem"
+# Example, every IPv4 address with a certbot certificate:
+#   JDVD_OPTS="--listen 0.0.0.0:8443 --tls-cert /etc/letsencrypt/live/example.org/fullchain.pem --tls-key /etc/letsencrypt/live/example.org/privkey.pem"
+# Example, every IPv4 address with jdvd's own certificate:
+#   JDVD_OPTS="--listen 0.0.0.0:8443 --self-signed-ok"
 JDVD_OPTS=""
 
 # The unit reads this file as its EnvironmentFile, so a variable set here reaches jdvd. Uncomment, on a line

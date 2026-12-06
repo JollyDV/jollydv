@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use wtransport::config::Ipv6DualStackConfig;
 use wtransport::quinn::congestion::CubicConfig;
 use wtransport::quinn::{IdleTimeout, TransportConfig, VarInt};
 use wtransport::tls::rustls;
@@ -80,10 +81,15 @@ fn transport_config() -> TransportConfig {
     t
 }
 
-/// The listener's configuration with every limit set, bound to `bind`.
+/// The listener's configuration with every limit set, bound to `bind`. An IPv6 socket takes IPv6 only, whatever
+/// the host's setting, so the IPv4 and the IPv6 wildcard address can each have a socket on one port.
 pub fn server_config(bind: SocketAddr, identity: Identity) -> ServerConfig {
-    let mut cfg = ServerConfig::builder()
-        .with_bind_address(bind)
+    let builder = ServerConfig::builder();
+    let bound = match bind {
+        SocketAddr::V4(_) => builder.with_bind_address(bind),
+        SocketAddr::V6(v6) => builder.with_bind_address_v6(v6, Ipv6DualStackConfig::Deny),
+    };
+    let mut cfg = bound
         .with_custom_tls_and_transport(tls_config(&identity), transport_config())
         .allow_migration(MIGRATION)
         .build();

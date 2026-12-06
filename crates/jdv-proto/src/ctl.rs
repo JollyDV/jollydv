@@ -4,7 +4,9 @@
 //! type is refused. Framing on the socket is jdvd's.
 //!
 //! Requests: `{"op": "status"}`, `{"op": "session_list"}`, `{"op": "session_close", "id": tstr}`.
-//! Responses: `{"op": "status", "version": tstr, "uptime_s": uint, "sessions": uint}`,
+//! Responses: `{"op": "status", "version": tstr, "uptime_s": uint, "sessions": uint}`, which may also hold
+//! `"cert_sha256": tstr`, the serving certificate's SHA-256 as 64 lowercase hexadecimal digits (a jdvd from
+//! before it existed sends none),
 //! `{"op": "session_list", "sessions": [{"id": tstr, "user": tstr, "kind": tstr, "attached": bool}]}`
 //! (at most 256 rows, the profile's limit), `{"op": "session_close"}` and
 //! `{"op": "error", "message": tstr}`.
@@ -47,6 +49,9 @@ pub enum Response {
         version: String,
         uptime_s: u64,
         sessions: u64,
+        /// The serving certificate's SHA-256, 64 lowercase hexadecimal digits; `None` from a jdvd that
+        /// doesn't send it.
+        cert_sha256: Option<String>,
     },
     Sessions(Vec<SessionInfo>),
     Closed,
@@ -174,8 +179,12 @@ impl Fields {
         }
     }
     pub(crate) fn take(&mut self, key: &str) -> Result<V, CtlError> {
-        let i = self.0.iter().position(|(k, _)| k == key);
-        Ok(self.0.swap_remove(i.ok_or(CtlError::Shape)?).1)
+        self.take_opt(key).ok_or(CtlError::Shape)
+    }
+    /// `key`'s value, when the map holds the key.
+    pub(crate) fn take_opt(&mut self, key: &str) -> Option<V> {
+        let i = self.0.iter().position(|(k, _)| k == key)?;
+        Some(self.0.swap_remove(i).1)
     }
     pub(crate) fn done<T>(self, value: T) -> Result<T, CtlError> {
         self.0.is_empty().then_some(value).ok_or(CtlError::Shape)
@@ -212,6 +221,11 @@ impl Request {
     }
 }
 
+/// Whether `s` is a SHA-256 as the status answer carries it: exactly 64 lowercase hexadecimal digits.
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl Response {
     pub fn encode(&self) -> Vec<u8> {
         encode(match self {
@@ -219,12 +233,17 @@ impl Response {
                 version,
                 uptime_s,
                 sessions,
-            } => vec![
-                ("op", t("status")),
-                ("version", t(version)),
-                ("uptime_s", V::U(*uptime_s)),
-                ("sessions", V::U(*sessions)),
-            ],
+                cert_sha256,
+            } => {
+                let mut entries = vec![
+                    ("op", t("status")),
+                    ("version", t(version)),
+                    ("uptime_s", V::U(*uptime_s)),
+                    ("sessions", V::U(*sessions)),
+                ];
+                entries.extend(cert_sha256.iter().map(|c| ("cert_sha256", t(c))));
+                entries
+            }
             Response::Sessions(rows) => {
                 let rows = rows.iter().map(|s| {
                     V::M(vec![
@@ -249,6 +268,11 @@ impl Response {
                 version: field!(f, "version", T),
                 uptime_s: field!(f, "uptime_s", U),
                 sessions: field!(f, "sessions", U),
+                cert_sha256: match f.take_opt("cert_sha256") {
+                    None => None,
+                    Some(V::T(c)) if is_sha256(&c) => Some(c),
+                    Some(_) => return Err(CtlError::Shape),
+                },
             },
             "session_list" => {
                 let rows = field!(f, "sessions", A).into_iter().map(|row| {
@@ -325,6 +349,7 @@ mod tests {
             version: "0.1.0".into(),
             uptime_s: 90000,
             sessions: 300,
+            cert_sha256: None,
         };
         let list = Response::Sessions(vec![alice()]);
         let error = Response::Error {
@@ -348,11 +373,62 @@ mod tests {
             version: String::new(),
             uptime_s: u64::MAX,
             sessions: 300,
+            cert_sha256: None,
         };
         let (empty, two) = (vec![], vec![alice(), idle]);
-        for resp in [Response::Sessions(empty), Response::Sessions(two), status] {
+        let digits = "fedcba9876543210".repeat(4);
+        let with = status_with(Some(&digits));
+        for resp in [
+            Response::Sessions(empty),
+            Response::Sessions(two),
+            status,
+            with,
+        ] {
             assert_eq!(Response::decode(&resp.encode()), Ok(resp));
         }
+    }
+
+    fn status_with(cert_sha256: Option<&str>) -> Response {
+        Response::Status {
+            version: "0.1.0".into(),
+            uptime_s: 90000,
+            sessions: 300,
+            cert_sha256: cert_sha256.map(str::to_owned),
+        }
+    }
+
+    /// A status with the fingerprint is the older map with one more entry, `cert_sha256`, last; without it the
+    /// encoding is the older one, which still decodes.
+    #[test]
+    fn status_carries_the_fingerprint_when_there_is_one() {
+        let digits = "0123456789abcdef".repeat(4);
+        let with = status_with(Some(&digits));
+        let mut want = hex(RESPONSES[0]);
+        want[0] = 0xa5;
+        want.extend(hex("6b 63 65 72 74 5f 73 68 61 32 35 36 78 40"));
+        want.extend(digits.bytes());
+        assert_eq!(with.encode(), want);
+        assert_eq!(Response::decode(&want), Ok(with));
+        let without = status_with(None);
+        assert_eq!(without.encode(), hex(RESPONSES[0]));
+        assert_eq!(Response::decode(&hex(RESPONSES[0])), Ok(without));
+    }
+
+    /// The fingerprint is a text of exactly 64 lowercase hexadecimal digits, or the message is refused.
+    #[test]
+    fn a_fingerprint_of_another_shape_is_refused() {
+        let good = "0123456789abcdef".repeat(4);
+        let upper = good.replacen('a', "A", 1);
+        let other = good.replacen('0', "g", 1);
+        for bad in [&good[1..], &format!("{good}0"), &upper, &other, ""] {
+            let sent = status_with(Some(bad)).encode();
+            assert_eq!(Response::decode(&sent), Err(CtlError::Shape), "{bad:?}");
+        }
+        // Not a text: an integer in its place.
+        let mut sent = hex(RESPONSES[0]);
+        sent[0] = 0xa5;
+        sent.extend(hex("6b 63 65 72 74 5f 73 68 61 32 35 36 01"));
+        assert_eq!(Response::decode(&sent), Err(CtlError::Shape));
     }
 
     #[test]

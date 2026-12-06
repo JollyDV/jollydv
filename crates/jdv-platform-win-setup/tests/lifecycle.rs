@@ -33,7 +33,7 @@ fn machine() -> Machine { // a clean machine with an extracted zip at `SRC`
 #[rustfmt::skip]
 fn opts() -> Options {
     Options { source: SRC.into(), version: "0.1.0".into(), openh264: false, remote_address: Some(SCOPE.into()),
-              jdvd_args: Some("--max-fps 30".into()), vdd_trust: None }
+              jdvd_args: Some("--max-fps 30".into()), vdd_trust: None, self_signed_ok: true }
 }
 
 /// Observes the fake, plans a first install or, with a manifest, an upgrade, and runs it.
@@ -142,13 +142,19 @@ fn an_install_records_the_build_scope_and_arguments_so_a_reconfigure_keeps_them(
     let mut f = installed();
     let r = manifest(&f).records;
     assert!(r.iter().any(|r| matches!(r, Record::Build { version, .. } if version == "0.1.0")), "{r:?}");
-    assert!(r.contains(&Record::RemoteAddress(SCOPE.into())) && r.contains(&Record::JdvdArgs("--max-fps 30".into())));
+    assert!(r.contains(&Record::RemoteAddress(SCOPE.into())) && r.contains(&Record::JdvdArgs("--max-fps 30 --self-signed-ok".into())));
     let same = Options { remote_address: None, jdvd_args: None, ..opts() };
     let obs = plan::observe(&mut f, SRC).expect("observe");
     assert_eq!(plan::upgrade(&obs, obs.manifest.as_ref().expect("a manifest"), &same), Ok(Vec::new()));
-    assert_eq!(install(&mut f, &Options { jdvd_args: Some("--max-fps 60".into()), ..same }), Outcome::Done);
+    let faster = Options { jdvd_args: Some("--max-fps 60".into()), ..same };
+    assert_eq!(install(&mut f, &faster), Outcome::Done);
     assert_eq!(f.machine.rule.as_ref().map(|r| &r.scope), Some(&Scope::List(vec![SCOPE.into()])), "keeps its scope");
-    assert!(manifest(&f).records.contains(&Record::JdvdArgs("--max-fps 60".into())));
+    assert!(manifest(&f).records.contains(&Record::JdvdArgs("--max-fps 60 --self-signed-ok".into())));
+    // New arguments replace the recorded ones, the acceptance among them: without it again, nothing changes.
+    let obs = plan::observe(&mut f, SRC).expect("observe");
+    let bare = Options { self_signed_ok: false, ..faster };
+    let refusal = plan::upgrade(&obs, obs.manifest.as_ref().expect("a manifest"), &bare).expect_err("a refusal");
+    assert!(refusal.to_string().contains("-SelfSignedOk"), "{refusal}");
 }
 
 const VDD_READ: fn(&Call) -> bool = |c| matches!(c, Call::Observe("vdd", _));

@@ -53,13 +53,14 @@ fn error(message: &str) -> Response {
     }
 }
 
-/// Answers one request.
-pub fn handle(req: Request, reg: &dyn Sessions, started: Instant) -> Response {
+/// Answers one request; `cert` is the serving certificate's fingerprint, for `status`.
+pub fn handle(req: Request, reg: &dyn Sessions, started: Instant, cert: &str) -> Response {
     match req {
         Request::Status => Response::Status {
             version: env!("CARGO_PKG_VERSION").into(),
             uptime_s: started.elapsed().as_secs(),
             sessions: reg.count(),
+            cert_sha256: Some(cert.to_owned()),
         },
         Request::SessionList => Response::Sessions(reg.list()),
         Request::SessionClose { id } if reg.close(&id) => Response::Closed,
@@ -98,26 +99,34 @@ pub fn bind(path: &Path, owner: u32) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
+/// What every answer is made from: the sessions, jdvd's start and the serving certificate's fingerprint.
+#[derive(Clone)]
+pub struct Served {
+    pub reg: Arc<dyn Sessions>,
+    pub started: Instant,
+    pub cert_sha256: Arc<str>,
+}
+
 /// Serves connections until an accept error. Only peers with uid `allowed` (root) are read from.
-pub async fn serve(listener: UnixListener, reg: Arc<dyn Sessions>, started: Instant, allowed: u32) {
+pub async fn serve(listener: UnixListener, served: Served, allowed: u32) {
     while let Ok((conn, _)) = listener.accept().await {
-        admit(conn, reg.clone(), started, allowed);
+        admit(conn, served.clone(), allowed);
     }
 }
 
 /// Checks the peer's uid through `SO_PEERCRED` and serves it; any other peer is refused before a byte
 /// is read (dropping `conn` closes it).
-fn admit(conn: UnixStream, reg: Arc<dyn Sessions>, started: Instant, allowed: u32) {
+fn admit(conn: UnixStream, served: Served, allowed: u32) {
     if conn.peer_cred().is_ok_and(|c| c.uid() == allowed) {
         tokio::spawn(async move {
-            let _ = tokio::time::timeout(IO_TIMEOUT, connection(conn, &*reg, started)).await;
+            let _ = tokio::time::timeout(IO_TIMEOUT, connection(conn, &served)).await;
         });
     }
 }
 
-async fn connection(mut conn: UnixStream, reg: &dyn Sessions, started: Instant) -> io::Result<()> {
+async fn connection(mut conn: UnixStream, served: &Served) -> io::Result<()> {
     let resp = match read_request(&mut conn).await? {
-        Ok(req) => handle(req, reg, started),
+        Ok(req) => handle(req, &*served.reg, served.started, &served.cert_sha256),
         Err(msg) => error(msg),
     };
     let body = resp.encode();
@@ -175,13 +184,13 @@ mod tests {
     #[test]
     fn requests_against_a_fake_registry() {
         let (reg, t) = (fake(), Instant::now());
-        match handle(Request::Status, &*reg, t) {
+        match handle(Request::Status, &*reg, t, CERT) {
             Response::Status {
                 version, sessions, ..
             } => assert_eq!((version.as_str(), sessions), (env!("CARGO_PKG_VERSION"), 2)),
             r => panic!("{r:?}"),
         }
-        let Response::Sessions(rows) = handle(Request::SessionList, &*reg, t) else {
+        let Response::Sessions(rows) = handle(Request::SessionList, &*reg, t, CERT) else {
             panic!()
         };
         assert_eq!(rows.len(), 2);
@@ -189,7 +198,7 @@ mod tests {
             (rows[0].id.as_str(), rows[0].kind.as_str()),
             ("s1", "virtual")
         );
-        let close = |id: &str| handle(Request::SessionClose { id: id.into() }, &*reg, t);
+        let close = |id: &str| handle(Request::SessionClose { id: id.into() }, &*reg, t, CERT);
         assert_eq!(close("s1"), Response::Closed);
         assert!(matches!(close("s1"), Response::Error { .. }));
         assert_eq!(reg.count(), 1);
@@ -199,10 +208,18 @@ mod tests {
         rustix::process::getuid().as_raw()
     }
 
+    /// The fingerprint the test server is started with: 64 hexadecimal digits.
+    const CERT: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
     /// A client end whose server end is admitted as `admit` would, trusting only uid `allowed`.
     fn start(allowed: u32) -> UnixStream {
         let (client, server) = UnixStream::pair().unwrap();
-        admit(server, fake(), Instant::now(), allowed);
+        let served = Served {
+            reg: fake(),
+            started: Instant::now(),
+            cert_sha256: CERT.into(),
+        };
+        admit(server, served, allowed);
         client
     }
 
@@ -232,6 +249,16 @@ mod tests {
         let other = if me() == 0 { 1 } else { 0 };
         let raw = exchange(start(other), &framed(&Request::Status.encode())).await;
         assert!(raw.is_empty());
+    }
+
+    /// The status answer carries the fingerprint the server was started with.
+    #[tokio::test]
+    async fn status_carries_the_serving_certificates_fingerprint() {
+        let raw = exchange(start(me()), &framed(&Request::Status.encode())).await;
+        let Response::Status { cert_sha256, .. } = response(&raw) else {
+            panic!("not a status")
+        };
+        assert_eq!(cert_sha256.as_deref(), Some(CERT));
     }
 
     #[tokio::test]

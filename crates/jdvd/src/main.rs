@@ -71,8 +71,19 @@ mod win_supervise;
 // The attention sequence: on Windows, and in tests on every target against the seams' fakes.
 #[cfg(any(windows, test))]
 mod win_sas;
+// The admission decision of a QUIC attempt: pure, so built and tested in every build; `wt_server` calls it.
+#[cfg_attr(
+    not(any(feature = "webtransport", test)),
+    expect(
+        dead_code,
+        reason = "used by `wt_server::serve`, in a build with WebTransport"
+    )
+)]
 mod wt_accept;
+// The WebTransport listener: only with the `webtransport` feature.
+#[cfg(feature = "webtransport")]
 mod wt_conn;
+#[cfg(feature = "webtransport")]
 mod wt_server;
 
 use std::env::consts::EXE_SUFFIX;
@@ -87,8 +98,10 @@ const HELP: &str = "usage: jdvd [flags]
   --max-bitrate-bps N     encoder bitrate ceiling (default: 10000000)
   --max-fps N             frame rate ceiling (default: 30)
   --idle-timeout SECS     end a session left unattended this long (default: off)
+  --listen ADDR:PORT      an address and port to serve on; may be given more than once (default: loopback, port 8443)
   --tls-cert PATH         PEM certificate, with --tls-key (default: self-signed)
   --tls-key PATH          PEM private key, with --tls-cert
+  --self-signed-ok        serve beyond loopback on the built-in self-signed certificate (default: refused)
   --openh264-path PATH    libopenh264 (default: /usr/lib/jdv/libopenh264.so)
                           OpenH264 Video Codec provided by Cisco Systems, Inc.
   --web-dir DIR           the web bundle (default: web/dist)
@@ -102,7 +115,8 @@ const HELP: &str = "usage: jdvd [flags]
   --audio on|off          desktop sound to the browser; adds up to 96 kbit/s beside --max-bitrate-bps (default: on)
   --session-worker-path PATH
                           each session's worker (default: jdv-session-worker next to jdvd)
-  --webtransport on|off   a second transport over UDP on the same port number (default: off; Linux only)
+  --webtransport on|off   a second transport over UDP on the same port number (default: off; on: Linux only,
+                          and only in a build with WebTransport)
   --help                  print this and exit
 ";
 
@@ -152,11 +166,11 @@ const WINDOWS_OPENH264_DEFAULT: &str = "(default: openh264.dll next to jdvd)";
 
 /// The flags that take a value.
 #[rustfmt::skip]
-const VALUE_FLAGS: [&str; 17] = [
+const VALUE_FLAGS: [&str; 18] = [
     "--agent-path", "--xkb-layout", "--max-bitrate-bps", "--max-fps", "--idle-timeout",
     "--tls-cert", "--tls-key", "--openh264-path", "--web-dir", "--source-url",
     "--session-worker-path", "--file-transfer", "--file-quota-transfers", "--file-quota-gib",
-    "--webtransport", "--audio", "--clipboard",
+    "--webtransport", "--audio", "--clipboard", "--listen",
 ];
 
 /// The largest value of a quota flag, or `None` for any other flag.
@@ -257,6 +271,18 @@ fn agent_refusal(path: &std::path::Path) -> Option<String> {
         at = next;
     }
     None
+}
+
+/// A `--listen` value: a socket address, IPv4 as `ADDR:PORT` or IPv6 as `[ADDR]:PORT`, on a port other than 0
+/// (`--webtransport on` binds UDP on the same number); anything else is an error naming the flag and the value.
+fn listen_addr(v: &str) -> Result<std::net::SocketAddr, String> {
+    let addr: std::net::SocketAddr = v.parse().map_err(|_| {
+        format!("--listen: {v:?} is not an address and a port, such as 127.0.0.1:8443 or [::]:8443")
+    })?;
+    match addr.port() {
+        0 => Err(format!("--listen: {v:?}: the port can't be 0")),
+        _ => Ok(addr),
+    }
 }
 
 /// A `--source-url` is `https://`, at most 2,048 bytes, printable ASCII without a space.
@@ -409,7 +435,7 @@ fn service_log(
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug)]
 enum StartError {
-    /// An unknown flag, or a missing or malformed value.
+    /// An unknown flag, a missing or malformed value, or flags the start refuses together.
     BadFlag,
     /// A data or TLS directory `checked_dir` refused, or could not create or read.
     DataDir,
@@ -504,6 +530,8 @@ fn start_error(foreground: bool, why: StartError, e: &str) -> ! {
 
 struct Opts {
     cfg: server::Config,
+    /// `--self-signed-ok`: the operator accepts serving beyond loopback on the built-in certificate.
+    self_signed_ok: bool,
     layout: String,
     worker: PathBuf,
     #[cfg(all(feature = "spike", unix))]
@@ -557,6 +585,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
     let (mut layout, mut cert, mut key) = ("us".to_owned(), None, None);
     let mut worker = beside(&exe, "jdv-session-worker", EXE_SUFFIX);
     let (mut quota_transfers, mut quota_gib) = (None, None);
+    let mut self_signed_ok = false;
     #[cfg(all(feature = "spike", unix))]
     let mut spike = false;
     #[cfg(windows)]
@@ -580,6 +609,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
             }
             "--allow-root" => {
                 cfg.allow_root = true;
+                continue;
+            }
+            "--self-signed-ok" => {
+                self_signed_ok = true;
                 continue;
             }
             #[cfg(windows)]
@@ -627,6 +660,18 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
             "--idle-timeout" => {
                 cfg.lifecycle.idle_timeout = Some(std::time::Duration::from_secs(num()?))
             }
+            "--listen" => {
+                // The first one replaces the default; each later one adds to it.
+                if !std::mem::replace(&mut cfg.listen_given, true) {
+                    cfg.listen.clear();
+                }
+                let addr = listen_addr(&v)?;
+                // A second socket on the address could only fail to bind.
+                if cfg.listen.contains(&addr) {
+                    return Err(format!("{f}: {v:?} is given twice"));
+                }
+                cfg.listen.push(addr);
+            }
             "--tls-cert" => cert = Some(PathBuf::from(&v)),
             "--tls-key" => key = Some(PathBuf::from(&v)),
             "--openh264-path" => cfg.openh264_path = PathBuf::from(&v),
@@ -659,6 +704,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
             }
             "--webtransport" => {
                 cfg.webtransport = match v.as_str() {
+                    "on" if !cfg!(feature = "webtransport") => {
+                        return Err(format!("{f} on: this build has no WebTransport"));
+                    }
                     // v0.2.0's limit: the WebTransport listener is Linux only.
                     "on" if !cfg!(target_os = "linux") => {
                         return Err(format!("{f} on: Linux only in v0.2.0"));
@@ -692,6 +740,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
     })?;
     Ok(Some(Opts {
         cfg,
+        self_signed_ok,
         layout,
         worker,
         #[cfg(all(feature = "spike", unix))]
@@ -831,6 +880,7 @@ async fn main() -> std::io::Result<()> {
     let in_foreground = wants_foreground(&args);
     let Opts {
         cfg,
+        self_signed_ok,
         layout,
         worker,
         #[cfg(all(feature = "spike", unix))]
@@ -873,6 +923,17 @@ async fn main() -> std::io::Result<()> {
             },
             chosen,
         );
+    }
+    // Beyond loopback on the built-in certificate is the operator's choice: without it nothing is bound and no
+    // certificate is made.
+    if let Some(why) = tls::exposure_refusal(&cfg.listen, cfg.tls_cert.is_some(), self_signed_ok) {
+        #[cfg(windows)]
+        start_error(foreground, StartError::BadFlag, &why);
+        #[cfg(unix)]
+        {
+            eprintln!("jdvd: {why}");
+            std::process::exit(2);
+        }
     }
     // Before the TLS key or anything else there is read or written.
     #[cfg(windows)]
@@ -1163,6 +1224,24 @@ mod tests {
         assert!(selftest < data);
     }
 
+    /// The refusal to serve beyond loopback on the built-in certificate comes before a data directory, and so
+    /// the TLS directory, is touched, and before the server runs.
+    #[test]
+    fn the_exposure_refusal_comes_before_a_data_directory_is_touched() {
+        let src =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs"))
+                .unwrap();
+        let after = src.split("async fn main()").nth(1).unwrap();
+        let text = after.split("\n}\n").next().unwrap();
+        let at = |what: &str| {
+            text.find(what)
+                .unwrap_or_else(|| panic!("main has no {what}"))
+        };
+        let refusal = at("tls::exposure_refusal(");
+        assert!(refusal < at("data_dirs("));
+        assert!(refusal < at("server::run("));
+    }
+
     fn p(a: &[&str]) -> Result<Option<Opts>, String> {
         parse(a.iter().map(|s| s.to_string()))
     }
@@ -1387,6 +1466,90 @@ mod tests {
         assert_eq!((c.openh264_path, c.web_dir), ("/o".into(), "/w".into()));
     }
 
+    /// With no `--listen`: the IPv4 and the IPv6 loopback address on port 8443, marked as the default.
+    #[test]
+    fn listen_defaults_to_the_two_loopback_addresses() {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+        let c = p(&[]).unwrap().unwrap().cfg;
+        let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, 8443));
+        assert_eq!(c.listen, [v4, (Ipv6Addr::LOCALHOST, 8443).into()]);
+        assert!(!c.listen_given);
+    }
+
+    /// Each `--listen` adds its address, in the order given; an IPv6 address is in brackets.
+    #[test]
+    fn listen_flags_give_their_addresses_in_order() {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+        let v6 = SocketAddr::from((Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 443));
+        let v4 = SocketAddr::from((Ipv4Addr::new(192, 0, 2, 7), 8443));
+        assert!(v6.to_string().starts_with('['), "{v6}");
+        let (a, b) = (v6.to_string(), v4.to_string());
+        let c = p(&["--listen", &a, "--listen", &b]).unwrap().unwrap().cfg;
+        assert_eq!(c.listen, [v6, v4]);
+        assert!(c.listen_given);
+    }
+
+    /// A `--listen` value with no port, a name, an unbracketed IPv6 address or nothing at all is an error
+    /// that names the flag and the value.
+    #[test]
+    fn a_listen_value_that_is_not_an_address_and_port_is_refused() {
+        let bare_v6 = format!("{}:8443", std::net::Ipv6Addr::LOCALHOST);
+        for bad in ["127.0.0.1", "localhost:8443", "", ":8443", &bare_v6] {
+            let e = p(&["--listen", bad]).err();
+            let e = e.unwrap_or_else(|| panic!("{bad:?} accepted"));
+            assert!(e.starts_with("--listen: "), "{e}");
+            assert!(e.contains(&format!("{bad:?}")), "{e}");
+        }
+        let e = p(&["--listen"]).err().expect("accepted");
+        assert_eq!(e, "--listen needs a value");
+    }
+
+    /// The same `--listen` address twice is refused, naming the value: its second bind could only fail. The
+    /// wildcard address of one family is not a repeat of the other's.
+    #[test]
+    fn a_repeated_listen_address_is_refused() {
+        let twice = ["127.0.0.1:8443", "0.0.0.0:8443", "127.0.0.1:8443"];
+        let args = twice.map(|a| ["--listen", a]).concat();
+        let e = p(&args).err().expect("accepted");
+        assert_eq!(e, "--listen: \"127.0.0.1:8443\" is given twice");
+        let any6 = format!("[{}]:8443", std::net::Ipv6Addr::UNSPECIFIED);
+        let both = p(&["--listen", "0.0.0.0:8443", "--listen", &any6]);
+        assert_eq!(both.unwrap().unwrap().cfg.listen.len(), 2);
+    }
+
+    /// Port 0 is refused, naming the value: the UDP socket of `--webtransport on` shares the port's number.
+    #[test]
+    fn listen_port_0_is_refused() {
+        let v6 = format!("[{}]:0", std::net::Ipv6Addr::LOCALHOST);
+        for bad in ["127.0.0.1:0", &v6] {
+            let e = p(&["--listen", bad]).err();
+            let e = e.unwrap_or_else(|| panic!("{bad:?} accepted"));
+            assert_eq!(e, format!("--listen: {bad:?}: the port can't be 0"));
+        }
+    }
+
+    #[test]
+    fn self_signed_ok_is_off_until_given() {
+        assert!(!p(&[]).unwrap().unwrap().self_signed_ok);
+        let o = p(&["--self-signed-ok", "--max-fps", "5"]).unwrap().unwrap();
+        assert!(o.self_signed_ok);
+        assert_eq!(o.cfg.lifecycle.max_fps, 5, "it takes no value");
+    }
+
+    #[test]
+    fn help_lists_self_signed_ok() {
+        let line = "\n  --self-signed-ok        serve beyond loopback on the built-in self-signed certificate \
+            (default: refused)\n";
+        assert!(help().contains(line), "{}", help());
+    }
+
+    #[test]
+    fn help_lists_listen() {
+        let line = "\n  --listen ADDR:PORT      an address and port to serve on; may be given more than once \
+            (default: loopback, port 8443)\n";
+        assert!(help().contains(line), "{}", help());
+    }
+
     #[test]
     fn help_source_url_line_has_no_agpl_wording() {
         // The entry says "source code", and no line names the old licence wording.
@@ -1581,10 +1744,11 @@ mod tests {
     fn help_names_every_flag() {
         assert!(p(&["--max-fps", "1", "--help"]).unwrap().is_none());
         let spike = cfg!(all(feature = "spike", unix)).then_some(&"--spike");
-        for f in VALUE_FLAGS
-            .iter()
-            .chain(spike)
-            .chain(&["--allow-root", "--help"])
+        for f in
+            VALUE_FLAGS
+                .iter()
+                .chain(spike)
+                .chain(&["--allow-root", "--self-signed-ok", "--help"])
         {
             assert!(help().contains(&format!("  {f} ")), "{f}");
         }
@@ -1727,7 +1891,7 @@ mod tests {
 
     /// `--webtransport` is off by default and takes `on` or `off` only.
     // `--webtransport on` is refused off Linux.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "webtransport"))]
     #[test]
     fn webtransport_flag_parses() {
         assert!(!p(&[]).unwrap().unwrap().cfg.webtransport);
@@ -1741,10 +1905,20 @@ mod tests {
         }
     }
 
+    /// A build without the `webtransport` feature refuses `--webtransport on` and says why; `off` is accepted.
+    #[cfg(not(feature = "webtransport"))]
+    #[test]
+    fn webtransport_on_is_refused_without_the_feature() {
+        let e = p(&["--webtransport", "on"]).err().expect("on accepted");
+        assert_eq!(e, "--webtransport on: this build has no WebTransport");
+        let off = p(&["--webtransport", "off"]).unwrap().unwrap();
+        assert!(!off.cfg.webtransport);
+    }
+
     #[test]
     fn help_lists_webtransport() {
         let line = "\n  --webtransport on|off   a second transport over UDP on the same port number \
-            (default: off; Linux only)\n";
+            (default: off; on: Linux only,\n                          and only in a build with WebTransport)\n";
         assert!(help().contains(line), "{}", help());
     }
 
@@ -2316,7 +2490,7 @@ mod tests {
     }
 
     /// Off Linux `--webtransport on` is a start error naming the flag and `Linux only`.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(not(target_os = "linux"), feature = "webtransport"))]
     #[test]
     fn webtransport_on_is_refused_off_linux() {
         let e = p(&["--webtransport", "on"]).err().expect("on accepted");

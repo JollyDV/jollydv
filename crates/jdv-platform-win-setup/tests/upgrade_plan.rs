@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Call, Fake, Kind, Machine, Rule, Service, admin_only, owned_by};
-use jdv_platform_win_setup::args::{self, Scope};
+use jdv_platform_win_setup::args::{self, ArgsError, Scope};
 use jdv_platform_win_setup::manifest::{Manifest, Record};
 use jdv_platform_win_setup::plan::{self, OPENH264_PIN, Options, Outcome, Refusal};
 use jdv_platform_win_setup::system::{DirAccess, Principal, Step, SystemError};
@@ -14,6 +14,8 @@ const DIR: &str = r"C:\Program Files\JollyDV";
 const DATA: &str = r"C:\ProgramData\JollyDV";
 const USER: &str = "S-1-5-21-1000-2000-3000-1001";
 const SCOPE: &str = "2001:db8::/32";
+/// The acceptance `machine`'s installation recorded, which `opts` gives again as `-SelfSignedOk`.
+const OK: &str = "--self-signed-ok";
 /// A file 0.1.0 installed that 0.2.0 no longer ships.
 const OLD: &str = r"web\assets\old.js";
 
@@ -45,11 +47,11 @@ fn machine(openh264: Record) -> Machine {
     m.dir(DATA, admin_only());
     records.extend([
         Record::Dir(DATA.into()), Record::Service("jdvd".into()), Record::Rule("jollydv-tcp-8443-in".into()),
-        Record::Key("JollyDV".into()), openh264, Record::RemoteAddress(SCOPE.into()), Record::JdvdArgs(String::new()),
+        Record::Key("JollyDV".into()), openh264, Record::RemoteAddress(SCOPE.into()), Record::JdvdArgs(OK.into()),
     ]);
     let text = Manifest { records }.to_text().expect("a manifest");
     m.file(&at(DIR, "setup-manifest.txt"), &text, admin_only());
-    (m.service, m.service_sid) = (Some(Service { command_line: args::command_line(DIR, DATA, &[]), running: true }), true);
+    (m.service, m.service_sid) = (Some(Service { command_line: args::command_line(DIR, DATA, &[OK.into()]), running: true }), true);
     m.rule = Some(Rule { program: at(DIR, "jdvd.exe"), scope: Scope::List(vec![SCOPE.into()]), enabled: true });
     m.uninstall_key = Some(("0.1.0".into(), DIR.into()));
     m
@@ -88,7 +90,7 @@ fn the_final_release_upgrades_a_pre_release() {
 
 #[rustfmt::skip]
 fn opts(version: &str) -> Options {
-    Options { source: SRC.into(), version: version.into(), openh264: false, remote_address: None, jdvd_args: None, vdd_trust: None }
+    Options { source: SRC.into(), version: version.into(), openh264: false, remote_address: None, jdvd_args: None, vdd_trust: None, self_signed_ok: true }
 }
 
 /// Observes the fake machine, then plans an upgrade from its manifest; the fake is returned to show no step ran.
@@ -110,7 +112,7 @@ fn steps(m: Machine, o: &Options) -> Vec<Step> {
 fn an_upgrade_keeps_the_service_stops_first_and_deletes_a_file_the_new_build_lacks() {
     let s = steps(machine(off()), &opts("0.2.0"));
     assert!(!s.iter().any(|s| matches!(s, Step::DeleteService | Step::CreateService { .. })), "{s:?}");
-    assert!(s.contains(&Step::ReconfigureService { command_line: args::command_line(DIR, DATA, &[]) }));
+    assert!(s.contains(&Step::ReconfigureService { command_line: args::command_line(DIR, DATA, &[OK.into()]) }));
     let first_write = s.iter().position(|s| matches!(s, Step::WriteFile { .. })).expect("a file write");
     assert_eq!(s[0], Step::StopService);
     assert!(first_write > 0);
@@ -184,6 +186,38 @@ fn a_failed_upgrade_or_reconfigure_starts_the_service_again() {
     assert!(!steps.contains(&Step::StartService), "{steps:?}");
 }
 
+/// An installation from before the rule recorded no certificate and no acceptance: its upgrade and its reconfigure
+/// are refused before any step. `-SelfSignedOk` adds the acceptance, the next run keeps it without the switch, and
+/// new arguments without it are refused.
+#[test]
+#[rustfmt::skip]
+fn an_upgrade_wants_a_certificate_or_self_signed_ok_and_then_keeps_it() {
+    let old = || {
+        let (mut m, manifest) = (machine(off()), at(DIR, "setup-manifest.txt"));
+        let text = m.file_text(&manifest).expect("a manifest").replace(&format!("jdvd-args\t{OK}"), "jdvd-args\t");
+        m.file(&manifest, &text, admin_only());
+        m
+    };
+    let given = |version: &str, args: Option<&str>, ok| Options { jdvd_args: args.map(Into::into), self_signed_ok: ok, ..opts(version) };
+    for version in ["0.2.0", "0.1.0"] {
+        let (f, result) = plan_on(old(), &given(version, None, false));
+        let refusal = result.expect_err("a refusal");
+        assert!(f.steps().is_empty() && refusal == Refusal::Args(ArgsError::NoCertificate), "{refusal}");
+        assert!(refusal.to_string().contains("--tls-cert") && refusal.to_string().contains("-SelfSignedOk"), "{refusal}");
+        // With the switch, or a certificate, the command line holds it and the installer's `--listen`.
+        let line = |o: &Options| steps(old(), o).into_iter()
+            .find_map(|s| if let Step::ReconfigureService { command_line } = s { Some(command_line) } else { None }).expect("the service");
+        let ours = r#" --listen "0.0.0.0:8443" --data-dir "C:\ProgramData\JollyDV""#;
+        assert!(line(&given(version, None, true)).ends_with(&format!("{ours} {OK}")));
+        assert!(line(&given(version, Some("--tls-cert c --tls-key k"), false)).ends_with(&format!("{ours} --tls-cert c --tls-key k")));
+    }
+    let kept = steps(machine(off()), &given("0.2.0", None, false));
+    assert!(kept.contains(&Step::ReconfigureService { command_line: args::command_line(DIR, DATA, &[OK.into()]) }), "{kept:?}");
+    assert_eq!(steps(machine(off()), &given("0.1.0", None, false)), Vec::new(), "nothing to change");
+    let (f, result) = plan_on(machine(off()), &given("0.2.0", Some("--max-fps 30"), false));
+    assert!(f.steps().is_empty() && result == Err(Refusal::Args(ArgsError::NoCertificate)), "{result:?}");
+}
+
 #[test]
 fn a_reconfigure_with_nothing_to_change_has_no_step() {
     assert_eq!(steps(machine(off()), &opts("0.1.0")), Vec::new());
@@ -204,7 +238,7 @@ fn a_reconfigure_with_nothing_to_change_has_no_step() {
 fn a_reconfigure_writes_no_file_and_reconfigures_in_place() {
     let o = Options { jdvd_args: Some("--max-fps 30".into()), ..opts("0.1.0") };
     let s = steps(machine(off()), &o);
-    let tokens = ["--max-fps".to_owned(), "30".to_owned()];
+    let tokens = ["--max-fps".to_owned(), "30".to_owned(), OK.to_owned()];
     assert_eq!(s.first(), Some(&Step::StopService));
     assert!(!s.iter().any(|s| matches!(s, Step::WriteFile { .. } | Step::DeleteFile { .. } | Step::DeleteService)));
     assert!(s.contains(&Step::ReconfigureService { command_line: args::command_line(DIR, DATA, &tokens) }));
@@ -287,7 +321,7 @@ mod virtual_display {
     fn cert(thumbprint: &str, added: bool) -> Record { Record::VddCert { thumbprint: thumbprint.into(), added } }
     fn pinned() -> Record { Record::Vdd { trust: true, catalog_sha256: Some(CAT.sha256.into()) } }
     /// The service's command line, with the installer's mode or without.
-    fn line(mode: bool) -> String { args::command_line(DIR, DATA, &if mode { vec!["--display-mode".to_owned(), "1920x1080".to_owned()] } else { Vec::new() }) }
+    fn line(mode: bool) -> String { args::command_line(DIR, DATA, &if mode { vec!["--display-mode".to_owned(), "1920x1080".to_owned(), OK.to_owned()] } else { vec![OK.to_owned()] }) }
     fn on_disk(m: &Machine) -> Manifest { Manifest::parse(m.file_text(MANIFEST).expect("a manifest"), r"C:\Program Files", r"C:\ProgramData").expect("parses") }
     /// `m` without its manifest and the access a reconfigure sets again on each directory, to compare the rest.
     fn rest(mut m: Machine) -> Machine {

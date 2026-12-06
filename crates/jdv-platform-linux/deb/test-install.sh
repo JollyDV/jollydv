@@ -1,12 +1,13 @@
 #!/bin/bash
 # test-install.sh <deb> <data dir>: the package's install test, run as root in the systemd container that
 # run-install-test.sh starts, where no recommends are installed, so no sound server. <data dir> holds copies of
-# the crate's data files (pam.d/jdv, jdv-dummy.conf). It runs the package's checks 1-8 in order and the audio
-# checks 9-11 (9, the session, between 5 and 6: the reconfigure needs it closed), prints
-# `INSTALL <check> PASS|FAIL <why>` for each in number order, and exits 1 on any FAIL.
+# the crate's data files (pam.d/jdv, jdv-dummy.conf). It runs the package's checks 1-8 in order, the `listen` check
+# after check 3, and the audio checks 9-11 (9, the session, between 5 and 6: the reconfigure needs it closed),
+# prints `INSTALL <check> PASS|FAIL <why>` for each in that order, and exits 1 on any FAIL.
 set -uo pipefail
 
 unit=jdvd.service
+defaults=/etc/default/jdvd
 lib=/usr/lib/jdv/libopenh264.so
 user=jdvcheck
 export DEBIAN_FRONTEND=noninteractive
@@ -108,6 +109,103 @@ check_unit() {
     local pid
     pid=$(main_pid)
     ss -Htlnp 'sport = :8443' | grep -q "pid=$pid," || fail "8443 isn't held by the main PID $pid"
+}
+
+# Only loopback addresses listen on TCP 8443: `ss` gives each socket's local address in its fourth column, and
+# `got` is those that aren't loopback, or `nothing` with no socket.
+only_loopback() {
+    local got
+    got=$(ss -Htln 'sport = :8443' | python3 -c '
+import ipaddress, sys
+
+def loopback(local):
+    host = local.rsplit(":", 1)[0].strip("[]").split("%")[0]
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:  # "*": every address
+        return False
+
+socks = sorted({line.split()[3] for line in sys.stdin if line.strip()})
+print(" ".join(s for s in socks if not loopback(s)) if socks else "nothing")
+') || fail "reading the sockets on 8443 failed" || return
+    [ -z "$got" ] || fail "8443 listens on $got, not on loopback only"
+}
+
+# The SHA-256 of the certificate 127.0.0.1:8443 serves, as hexadecimal digits.
+served_sha256() {
+    python3 - <<'PY'
+import hashlib, socket, ssl
+
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE  # jdvd's own certificate, as curl -k
+with ctx.wrap_socket(socket.create_connection(("127.0.0.1", 8443), timeout=15)) as s:
+    print(hashlib.sha256(s.getpeercert(True)).hexdigest())
+PY
+}
+
+# The journal's last fingerprint line holds the digits of the certificate the port serves.
+check_fingerprint() {
+    local logged served
+    logged=$(journalctl -u "$unit" -b --no-pager -o cat | grep -oE 'certificate sha256 [0-9a-f]{64}' | tail -n 1)
+    [ -n "$logged" ] || fail "the journal has no certificate sha256 line" || return
+    served=$(served_sha256) || fail "no certificate read from 127.0.0.1:8443" || return
+    [ "${logged##* }" = "$served" ] || fail "the journal says ${logged##* }, the port serves $served"
+}
+
+# Puts JDVD_OPTS="$1" in the defaults file and restarts the unit. Whether that start fails is the caller's to judge.
+restart_with() {
+    sed -i "s|^JDVD_OPTS=.*|JDVD_OPTS=\"$1\"|" "$defaults" || fail "editing $defaults failed" || return
+    systemctl reset-failed "$unit" >/dev/null 2>&1
+    systemctl restart "$unit" >/dev/null 2>&1
+    return 0
+}
+
+# $1 is an address of the container's own. With `--listen` for it and no certificate the unit fails to start and
+# the journal names both ways out; with `--self-signed-ok` added jdvd starts and answers on that address.
+check_exposed() {
+    local since out code
+    since=$(date '+%Y-%m-%d %H:%M:%S')
+    restart_with "--listen $1:8443" || return
+    for _ in $(seq 30); do
+        ! systemctl is-failed --quiet "$unit" || break
+        sleep 1
+    done
+    systemctl is-failed --quiet "$unit" ||
+        fail "jdvd started on $1 with no certificate and no --self-signed-ok" || return
+    for _ in $(seq 10); do # the journal may get the refusal a moment after the unit has failed
+        out=$(journalctl -u "$unit" --since "$since" --no-pager -o cat)
+        ! { grep -qF -e --tls-cert <<<"$out" && grep -qF -e --self-signed-ok <<<"$out"; } || break
+        sleep 1
+    done
+    grep -qF -e --tls-cert <<<"$out" && grep -qF -e --self-signed-ok <<<"$out" ||
+        fail "the journal doesn't name --tls-cert and --self-signed-ok" || return
+    restart_with "--listen $1:8443 --self-signed-ok" || return
+    ready || fail "jdvd doesn't serve on $1 with --self-signed-ok" || return
+    code=$(curl -ksS -o /dev/null -w '%{http_code}' "https://$1:8443/") || fail "curl https://$1:8443/ failed" || return
+    [ "$code" = 200 ] || fail "GET / on $1 returned $code"
+}
+
+# After the install jdvd serves loopback only, and logs the fingerprint of the certificate it serves. Exposing it
+# takes `--listen` and a certificate or `--self-signed-ok` (check_exposed). The shipped defaults are back at the
+# end, whatever happened, and the unit serves loopback only again.
+check_listen() {
+    local addr keep r up
+    only_loopback || return
+    check_fingerprint || return
+    addr=$(hostname -I | tr ' ' '\n' | grep -m 1 -E '^[0-9]+(\.[0-9]+){3}$')
+    [ -n "$addr" ] || fail "the container has no IPv4 address of its own" || return
+    keep=$(mktemp) && cp -p "$defaults" "$keep" || fail "copying $defaults failed" || return
+    check_exposed "$addr"
+    r=$?
+    # An earlier failure's reason is kept.
+    cp -p "$keep" "$defaults" && rm -f "$keep" || fail "${why:-restoring $defaults failed}" || return
+    systemctl reset-failed "$unit" >/dev/null 2>&1
+    systemctl restart "$unit" >/dev/null 2>&1
+    ready
+    up=$?
+    [ "$r" = 0 ] || return "$r"
+    [ "$up" = 0 ] || fail "jdvd isn't ready again on the shipped defaults" || return
+    only_loopback
 }
 
 check_page() {
@@ -312,6 +410,10 @@ if [ "$r" != 0 ]; then # why, while the unit still exists: its status and journa
     journalctl -u jdvd.service -b --no-pager -n 60 >&2 || true
 fi
 report 3-unit "$r"
+check_listen
+r=$?
+[ "$r" = 0 ] || journalctl -u jdvd.service -b --no-pager -n 60 >&2 || true
+report listen "$r"
 check_page
 report 4-app-page $?
 check_login
