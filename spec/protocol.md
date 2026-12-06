@@ -226,18 +226,28 @@ within these stream counts, the counts change by an amendment to this table, not
      outcome, success or failure, is padded to a fixed 300 ms outside the lock. Every
      failure gets the same status, body and timing: an unknown user, a wrong password, or an expired or locked
      account. It's 401 `{"error": "auth_failed"}`.
+   - **Who may sign in, on a Linux host** (ADR-001 A6). Before PAM, jdvd looks the name up. The account must be a
+     member, primary or supplementary, of an allowed group: `jdv-users` unless the operator names groups
+     (`--allow-group`, repeatable); `--allow-all-accounts` lifts the rule and is refused together with `--allow-group`.
+     An account other than root whose uid is below the host's first ordinary uid is refused whatever its groups and
+     flags. Root is governed by `--allow-root` alone: refused without it, allowed with it whatever its groups. A refused
+     account, and a name whose lookup fails, takes the unknown-name path: PAM is asked under a reserved name, never the
+     real one, and the answer has a wrong password's status, body and timing. A Windows host refuses `--allow-group` and
+     `--allow-all-accounts`.
    - **Rate limits, from the first build.** A source is an IPv4 address or an IPv6 /64.
      - **Per user**, after 5 failures in a minute (a name is lowercased first, so `Alice` and `alice` share one
        window): that user's attempts are served one at a time, round-robin
        across sources, each delayed 2 s, with at most one waiting attempt per source. A further attempt from a
-       source whose slot is taken gets 429, which affects only that source, so an attacker can't lock a user out.
+       source whose slot is taken gets 429, which affects only that source, so this rule can't lock a user out (the
+       failure budgets below can: a Windows host's, and a Linux host's for attempts from outside the trusted
+       sources).
        jdvd also counts each per-user key's failures since its last successful sign-in, each when its attempt ends
        as a failure: attempts still in flight don't count, and an abandoned one never does. From the 10th, every
        attempt for that key goes through this rule, whatever its minute holds, and is also held from its own
        arrival for a delay taken from the count when it is queued: 4 s at 10, 8 s at 11, 16 s at 12, and 30 s, the
        cap, from 13 on. It is released at the later of its arrival plus that delay and the previous release plus
-       2 s. A success sets the count to 0. It is never a lockout: no attempt is refused for its count, and a real
-       user's attempt behind 63 waiting sources waits at most 30 s + 63 × 2 s. That bound holds for untrusted
+       2 s. A success sets the count to 0. This rule is never a lockout: no attempt is refused for its count, and a
+       real user's attempt behind 63 waiting sources waits at most 30 s + 63 × 2 s. That bound holds for untrusted
        sources only: a trusted source may have more than one attempt waiting (see Trusted sources below).
      - **Per source**, 30 attempts a minute: over that, 429 with `Retry-After`.
      - **Globally**, 300 failures a minute: over that, every attempt is delayed 2 s, never refused.
@@ -299,7 +309,20 @@ within these stream counts, the counts change by an amendment to this table, not
        the per-user rule's promise yields: an unauthenticated client can deny one named account JDV sign-in for a
        window at a time. Gated on PA-26, PA-27 and NEW-4 (ADR-001 A2): if PA-27 shows that failed checks don't count
        towards lockout, there is no budget and this step is unchanged on Windows; if NEW-4 fails, the budget is the
-       fixed 2 in 15 minutes, which the operator can configure. On Linux nothing changes.
+       fixed 2 in 15 minutes, which the operator can configure.
+     - **On a Linux host, a failure budget** (ADR-001 A6), for attempts from addresses outside the trusted sources,
+       checked before the per-user rule. A name is put in one of 4,096 buckets by a hash of the lowercased name as
+       typed, keyed per process, the same way for a name that exists and one that doesn't. A bucket allows 10
+       failures, and its count clears only after 60 minutes with no failure in it. While a bucket has no room, an
+       untrusted attempt whose name falls in it gets 429 with `Retry-After`, the whole seconds until the bucket
+       clears, rounded up, or 1 when reservations alone fill the bucket and no failure is counted yet, and PAM isn't
+       called; a refused attempt isn't a failure. A check that passes holds a
+       reservation until PAM answers, so attempts in flight count, and a reservation dropped unsettled counts as a
+       failure. A trusted attempt is never refused by the budget and its failures don't count; a success clears
+       nothing. The refusal is the same for every name, and jdvd logs it at most once a bucket a window, with a
+       count and no name. `jdv unlock <name>` clears that name's bucket. Here the per-user rule's promise yields, as
+       on Windows: from outside the trusted sources an unauthenticated client can deny a named account sign-in an
+       hour at a time. From inside them the promise stands.
    - Success returns `{"token": <base64url of 32 random bytes>, "expires_ms": <relative ms>}` in the response body,
      never in a URL or a cookie.
    - A user holds at most **16 live tokens**. Issuing another first removes that user's token that has no open
@@ -364,8 +387,13 @@ within these stream counts, the counts change by an amendment to this table, not
      then a close, so the client removes its stored token. v0.2.0 re-checks local accounts only; for a domain account
      the re-check is skipped, and the guide says so. Step 1's 12 h maximum is unchanged. Gated on NEW-4 (ADR-001 A2):
      if the lookups don't work from the service, there is no re-check, and the guide documents the gap and that
-     restarting the service revokes every token. On Linux the attach has no such re-check; the select's re-read
-     below is Linux's.
+     restarting the service revokes every token.
+   - **On a Linux host, every attach re-checks the account's group** (ADR-001 A6): the token's account must still pass
+     step 1's test of who may sign in (the allowed group and the first ordinary uid, with root under `--allow-root`
+     alone), looked up again, and a failed lookup is a refusal. A refusal gets `error` `forbidden`, as a select of
+     another uid's session does (step 4), and is logged. A session launch re-reads the account and applies the same
+     test. A running session of a user since removed from the group keeps running; the operator ends it with
+     `jdv session close`.
    - **On a Windows host, `console_state`** tells the attached client what
      the console is doing (§4, "Console state"). jdvd sends one after `layout` at each attach (new, reconnecting or
      superseding, and at an agent restart's new epoch), as soon as the agent has sent its first `input_desktop` of

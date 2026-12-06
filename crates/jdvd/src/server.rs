@@ -81,6 +81,9 @@ pub struct Config {
     pub webtransport: bool,
     /// `--trusted-source`: the ranges exempt from the per-source limits; empty by default.
     pub trusted: Trusted,
+    /// `--allow-group`, each name in order (`jdv-users` by default), or `None` for `--allow-all-accounts`.
+    #[cfg(unix)]
+    pub allow_groups: Option<Vec<String>>,
 }
 
 impl Default for Config {
@@ -112,6 +115,39 @@ impl Default for Config {
             account_of: crate::login::account_of,
             webtransport: false,
             trusted: Trusted::default(),
+            #[cfg(unix)]
+            allow_groups: Some(vec![DEFAULT_GROUP.to_owned()]),
+        }
+    }
+}
+
+/// The group whose members may sign in when `--allow-group` names none.
+#[cfg(unix)]
+pub const DEFAULT_GROUP: &str = "jdv-users";
+
+/// The start-up line on who may sign in.
+#[cfg(unix)]
+fn allow_line(groups: Option<&[String]>) -> String {
+    match groups {
+        None => {
+            "every account at or above the first ordinary uid may sign in (--allow-all-accounts)"
+                .to_owned()
+        }
+        Some(groups) => format!("members of {} may sign in", groups.join(", ")),
+    }
+}
+
+/// Logs who may sign in, and warns of each allowed group that doesn't exist.
+#[cfg(unix)]
+fn log_allowed(groups: Option<&[String]>) {
+    log::info!("{}", allow_line(groups));
+    for group in groups.unwrap_or_default() {
+        match jdv_platform_linux::accounts::group_exists(group) {
+            Ok(true) => {}
+            Ok(false) => {
+                log::warn!("the allowed group {group} doesn't exist: nobody signs in through it")
+            }
+            Err(e) => log::warn!("the allowed group {group} can't be looked up: {e}"),
         }
     }
 }
@@ -647,6 +683,8 @@ async fn serve_with<P: Platform>(
         log::warn!("--allow-root is set: root may sign in");
     }
     log::info!("{}", trusted_line(&cfg.trusted));
+    #[cfg(unix)]
+    log_allowed(cfg.allow_groups.as_deref());
     // 256 unauthenticated connections in all with a trusted source, else 64.
     let limits = Arc::new(Mutex::new(Limits::new(&cfg.trusted)));
     let cap = Capability::detect(&cfg.openh264_path, pinned());
@@ -665,6 +703,10 @@ async fn serve_with<P: Platform>(
             allow_root: cfg.allow_root,
             #[cfg(unix)]
             account_of: cfg.account_of,
+            #[cfg(unix)]
+            allowed: crate::login::allow_list(cfg.allow_groups),
+            #[cfg(unix)]
+            budget: crate::login_budget::Buckets::new()?,
         },
         limits,
         kills: Mutex::default(),
@@ -690,6 +732,7 @@ async fn serve_with<P: Platform>(
             reg: sh.reg.clone(),
             started: sh.origin.at,
             cert_sha256: sh.cert_sha256.clone(),
+            budget: sh.router.budget.clone(),
         };
         #[cfg(unix)]
         tokio::spawn(control::serve(c, served, 0));
@@ -812,6 +855,10 @@ impl Shared<Unsupported> {
                 allow_root: false,
                 #[cfg(unix)]
                 account_of: crate::login::account_of,
+                #[cfg(unix)]
+                allowed: crate::login::allow_list(None),
+                #[cfg(unix)]
+                budget: crate::login_budget::Buckets::new().expect("the budget's key"),
             },
             limits: Arc::default(),
             kills: Mutex::default(),
@@ -1288,8 +1335,9 @@ pub(crate) mod tests {
             source_url: "https://example.test/jdv-fork".to_owned(),
             // Never the host's own file: absent unless a test writes it.
             licenses_path: dir.join("share/licenses.txt"),
-            // alice has no passwd entry on the test host.
+            // alice has no passwd entry on the test host, nor a group.
             account_of: |name| Ok((name.to_owned(), 1000)),
+            allow_groups: None,
             ..Default::default()
         }
     }
@@ -2413,6 +2461,43 @@ pub(crate) mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The start-up line names the allowed groups, or says every ordinary account may sign in.
+    #[cfg(unix)]
+    #[test]
+    fn the_allow_line_names_the_groups() {
+        let all =
+            "every account at or above the first ordinary uid may sign in (--allow-all-accounts)";
+        assert_eq!(allow_line(None), all);
+        let one = ["jdv-users".to_owned()];
+        assert_eq!(allow_line(Some(&one)), "members of jdv-users may sign in");
+        let two = ["staff".to_owned(), "pupils".to_owned()];
+        assert_eq!(
+            allow_line(Some(&two)),
+            "members of staff, pupils may sign in"
+        );
+    }
+
+    /// Who may sign in is logged at start, and each allowed group that doesn't exist is warned of.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_allowed_group_is_warned_of() {
+        let id = |a: &[&str]| {
+            let out = std::process::Command::new("id").args(a).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let primary = id(&["-gn", &id(&["-un"])]);
+        let groups = [primary.clone(), "jdv-no-such-group-xyz".to_owned()];
+        crate::log::capture::start();
+        log_allowed(Some(&groups));
+        let lines = crate::log::capture::take();
+        let want = [
+            format!("INFO jdvd::server: members of {primary}, jdv-no-such-group-xyz may sign in"),
+            "WARN jdvd::server: the allowed group jdv-no-such-group-xyz doesn't exist: nobody signs in through it"
+                .to_owned(),
+        ];
+        assert_eq!(lines, want);
+    }
+
     /// The start-up line says how many trusted ranges there are, or that there are none.
     #[test]
     fn the_trusted_line_counts_the_ranges() {
@@ -3219,6 +3304,10 @@ pub(crate) mod tests {
                 allow_root: false,
                 #[cfg(unix)]
                 account_of: crate::login::account_of,
+                #[cfg(unix)]
+                allowed: crate::login::allow_list(None),
+                #[cfg(unix)]
+                budget: crate::login_budget::Buckets::new().expect("the budget's key"),
             },
             limits: Arc::default(),
             kills: Mutex::default(),

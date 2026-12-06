@@ -91,6 +91,8 @@ pub struct LinuxPlatform {
     worker: PathBuf,
     allow_root: bool,
     launch: Launch,
+    /// The allow-list, as the sign-in's (`crate::login::allow_list`).
+    allowed: crate::login::Allowed,
     /// Random per jdvd process: the registry's ids restart at `s1` after a restart, while a session
     /// killed with jdvd (`systemctl stop`, a crash) leaves `/run/jdv/<id>`, which `SessionFiles` creates
     /// with `O_EXCL`; so `/run/jdv/s1` made every first create after a restart fail (seen on a real host).
@@ -99,10 +101,16 @@ pub struct LinuxPlatform {
 
 impl LinuxPlatform {
     /// `rt` is the runtime that reads each agent's stderr; the creates run off it. `worker` is the
-    /// session worker's path, and `allow_root` passes it `--allow-root`.
-    pub fn new(rt: Handle, layout: String, worker: PathBuf, allow_root: bool) -> Self {
+    /// session worker's path, and `allow_root` passes it `--allow-root`. `allowed` is the allow-list.
+    pub fn new(
+        rt: Handle,
+        layout: String,
+        worker: PathBuf,
+        allow_root: bool,
+        allowed: crate::login::Allowed,
+    ) -> Self {
         let mut p = Self::with_launch(rt, layout, Box::new(launch));
-        (p.worker, p.allow_root) = (worker, allow_root);
+        (p.worker, p.allow_root, p.allowed) = (worker, allow_root, allowed);
         p
     }
 
@@ -121,6 +129,7 @@ impl LinuxPlatform {
             worker: PathBuf::new(),
             allow_root: false,
             launch,
+            allowed: std::sync::Arc::new(|_, _| Ok(true)),
             boot,
         }
     }
@@ -137,6 +146,10 @@ impl Platform for LinuxPlatform {
         account_of(user)
     }
 
+    fn allowed(&self, user: &str, uid: u32) -> io::Result<bool> {
+        (self.allowed)(user, uid)
+    }
+
     fn create(
         &self,
         user: &str,
@@ -145,6 +158,14 @@ impl Platform for LinuxPlatform {
         agent_path: &Path,
         rhost: IpAddr,
     ) -> io::Result<Created> {
+        // The allow-list again, as at the attach: a refused account, or a failed lookup, launches nothing.
+        if uid != 0 && !(self.allowed)(user, uid).unwrap_or(false) {
+            let (from, name) = (rhost.to_canonical(), crate::login::user_field(user));
+            log::warn!(target: crate::login::AUDIT,
+                "launch refused from={from} reason=group uid={uid} user={name}");
+            let why = format!("{user} is not allowed to sign in (group or uid)");
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+        }
         let spec = WorkerSpec {
             path: self.worker.clone(),
             session_id: self.disk_id(id),
@@ -275,6 +296,32 @@ mod tests {
                 stop_timeout: worker_client::STOP_TIMEOUT,
             };
             assert_eq!(*seen.lock().unwrap(), format!("{want:?}"));
+        }
+    }
+
+    /// An account the allow-list refuses, or whose lookup fails, launches nothing, with an audit line.
+    #[test]
+    fn a_launch_outside_the_allowed_groups_is_refused() {
+        let rt = rt();
+        for verdict in [Ok(false), Err(io::ErrorKind::Other)] {
+            let launched = Arc::new(Mutex::new(0));
+            let rec = launched.clone();
+            let stub: Launch = Box::new(move |_| {
+                *rec.lock().unwrap() += 1;
+                Err(io::ErrorKind::Other.into())
+            });
+            let mut p = platform(&rt, false, stub);
+            p.allowed = Arc::new(move |_, _| verdict.map_err(io::Error::from));
+            crate::log::capture::start();
+            let e = create(&p).err().map(|e| e.kind());
+            assert_eq!(e, Some(io::ErrorKind::PermissionDenied), "{verdict:?}");
+            assert_eq!(*launched.lock().unwrap(), 0, "{verdict:?}");
+            let lines = crate::log::capture::take();
+            let from = std::net::Ipv4Addr::from([192, 0, 2, 1]);
+            let want = format!(
+                r#"WARN jdv::auth: launch refused from={from} reason=group uid=1000 user="alice""#
+            );
+            assert!(lines.contains(&want), "{lines:?}");
         }
     }
 
@@ -526,7 +573,9 @@ mod tests {
         }
         let rt = rt();
         let worker = agent.with_file_name("jdv-session-worker");
-        let p = LinuxPlatform::new(rt.handle().clone(), "us".into(), worker, false);
+        // nobody is below the first ordinary uid: an allow-list that lets it launch.
+        let all: crate::login::Allowed = Arc::new(|_, _| Ok(true));
+        let p = LinuxPlatform::new(rt.handle().clone(), "us".into(), worker, false, all);
         let id = format!("launch-{}", std::process::id());
         let uid = SpawnSpec::for_user("nobody").expect("nobody").uid;
         let c = p

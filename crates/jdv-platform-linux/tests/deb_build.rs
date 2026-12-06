@@ -9,7 +9,7 @@ use std::process::Command;
 
 /// The package's dependencies, each an entry of `Depends`.
 const DEPENDS: &str = "xserver-xorg-core, xserver-xorg-video-dummy, x11-xkb-utils, xfce4, xfce4-terminal, dbus-x11, \
-    dbus-daemon, systemd, init-system-helpers (>= 1.54~), debconf (>= 0.5) | debconf-2.0, curl, bzip2";
+    dbus-daemon, systemd, init-system-helpers (>= 1.54~), debconf (>= 0.5) | debconf-2.0, curl, bzip2, passwd";
 const DIR: &str = "drwxr-xr-x";
 const FILE: &str = "-rw-r--r--";
 const EXE: &str = "-rwxr-xr-x";

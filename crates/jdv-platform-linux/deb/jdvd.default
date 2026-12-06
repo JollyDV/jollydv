@@ -15,7 +15,13 @@
 # Users who share one address, such as a class or an office behind one router, meet the limits each address has:
 # 8 unauthenticated connections and 30 sign-ins a minute.
 # Name the networks your users come from with --trusted-source CIDR, once for each, to lift those limits for them.
-# The limits on each user's failed sign-ins still apply.
+# The slowdown on each user's failed sign-ins still applies; the budget of failed sign-ins for each name doesn't.
+#
+# Who may sign in: members of the group jdv-users, which the package makes empty when it doesn't exist, so nobody
+# until you add them:
+#   sudo usermod -aG jdv-users USER
+# --allow-group names other groups instead, and --allow-all-accounts lets in every account at or above the
+# system's first ordinary uid. Root signs in only with --allow-root.
 #
 # The flags, with their defaults:
 #   --agent-path PATH       the agent binary (the unit passes /usr/lib/jdv/jdv-agent)
@@ -37,6 +43,8 @@
 #   --web-dir DIR           the web bundle (the unit passes /usr/share/jdv/web)
 #   --source-url URL        where this build's source code is (default: this build's repository)
 #   --allow-root            let root sign in, with a warning each time (default: refused)
+#   --allow-group NAME      a group whose members may sign in; may be given more than once (default: jdv-users)
+#   --allow-all-accounts    let every account at or above the first ordinary uid sign in, whatever its groups
 #   --file-transfer on|off  file upload and download; off refuses each offer and makes no jdv-files folder (default: on)
 #   --clipboard on|off      clipboard text both ways; off relays none (default: on)
 #   --file-quota-transfers N  file transfers per session per rolling hour, 1 to 10000 (default: 1000)

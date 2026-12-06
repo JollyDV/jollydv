@@ -116,10 +116,13 @@ admin_changes() {
     enabled0=$(enablement)
     codec0=$(codec_stat)
     pid0=$(main_pid)
-    [ "$pid0" != 0 ] || fail "jdvd has no main PID"
+    [ "$pid0" != 0 ] || fail "jdvd has no main PID" || return
+    # A user that signed in before the upgrade, for the allow-group check.
+    sign_in
 }
 
 # A sign-in as a throwaway user, as test-install.sh's check_login does. It only gets a token: no session (see live_session).
+# With $1 401 it wants the refusal auth_failed instead.
 sign_in() {
     local pw code
     pw=$(LC_ALL=C tr -dc 'A-Za-z0-9' < <(head -c 1024 /dev/urandom))
@@ -133,8 +136,26 @@ sign_in() {
         curl -ksS -o "$log" -w '%{http_code}' -H 'Origin: https://127.0.0.1:8443' \
             -H 'Content-Type: application/json' --data-binary @- https://127.0.0.1:8443/login)
     usermod --lock --expiredate 1 "$user" || fail "locking $user failed" || return
-    [ "$code" = 200 ] || fail "POST /login returned ${code:-nothing}" || return
-    grep -q '"token"' "$log" || fail "POST /login has no token"
+    [ "$code" = "${1:-200}" ] || fail "POST /login returned ${code:-nothing}, not ${1:-200}" || return
+    if [ "$code" = 401 ]; then
+        grep -q '"auth_failed"' "$log" || fail "POST /login's 401 isn't auth_failed"
+    else
+        grep -q '"token"' "$log" || fail "POST /login has no token"
+    fi
+}
+
+# Once the upgraded jdvd runs: the group jdv-users exists with no members, and the journal's start-up line since the
+# upgrade began names it; the user that signed in before the upgrade is refused with its right password, and signs
+# in once added to the group.
+check_allow_group() {
+    local entry
+    entry=$(getent group jdv-users) || fail "the group jdv-users doesn't exist" || return
+    [ -z "${entry##*:}" ] || fail "jdv-users has members: ${entry##*:}" || return
+    journalctl -u "$unit" --since "$since" --no-pager -o cat | grep -qF 'members of jdv-users may sign in' ||
+        fail "the journal has no start-up line naming jdv-users" || return
+    sign_in 401 || return
+    usermod -aG jdv-users "$user" || fail "adding $user to jdv-users failed" || return
+    sign_in
 }
 
 # Copied whole from test-install.sh's `attach`, the same text.
@@ -455,6 +476,11 @@ after_checks() {
     report 5-enablement $?
     check_listen
     report 6-listen $?
+    # In `both` the old jdvd runs until the held restart, after which scenario_both checks it.
+    if [ "$scenario" != both ]; then
+        check_allow_group
+        report allow-group $?
+    fi
     sign_in
     report 7-sign-in $?
     check_tls
@@ -465,6 +491,9 @@ after_checks() {
 # fails if either purge did, so that `all` stops before a dirty machine.
 purges() {
     local r1 r2
+    # check_allow_group put the test user in jdv-users, and the purge keeps a group with members; out of it, the
+    # group goes with the purge, and the next scenario under `all` starts without it. Not a member is no error.
+    gpasswd -d "$user" jdv-users >/dev/null 2>&1 || :
     check_loopback
     report listen $?
     check_purge_jdv
@@ -487,6 +516,8 @@ scenario_both() {
     after_checks
     check_restart_done
     report restart-done $?
+    check_allow_group
+    report allow-group $?
     purges
 }
 

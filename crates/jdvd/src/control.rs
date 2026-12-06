@@ -1,5 +1,5 @@
-//! The local control socket: `jdv status`, `jdv session list` and
-//! `jdv session close <id>` from the CLI. Framing is the CLI's: a 4-byte big-endian length, then that
+//! The local control socket: `jdv status`, `jdv session list`, `jdv session close <id>` and
+//! `jdv unlock <name>` from the CLI. Framing is the CLI's: a 4-byte big-endian length, then that
 //! many bytes of `jdv_proto::ctl` CBOR; one request and one response per connection.
 
 use std::io;
@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::time::Instant;
 
+use crate::login_budget::Buckets;
 use crate::sessions::{Platform, Registry};
 
 /// The CLI's message cap.
@@ -53,8 +54,15 @@ fn error(message: &str) -> Response {
     }
 }
 
-/// Answers one request; `cert` is the serving certificate's fingerprint, for `status`.
-pub fn handle(req: Request, reg: &dyn Sessions, started: Instant, cert: &str) -> Response {
+/// Answers one request; `cert` is the serving certificate's fingerprint, for `status`, and `budget`
+/// the sign-in's failure budget, for `unlock`.
+pub(crate) fn handle(
+    req: Request,
+    reg: &dyn Sessions,
+    started: Instant,
+    cert: &str,
+    budget: &Buckets,
+) -> Response {
     match req {
         Request::Status => Response::Status {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -65,6 +73,12 @@ pub fn handle(req: Request, reg: &dyn Sessions, started: Instant, cert: &str) ->
         Request::SessionList => Response::Sessions(reg.list()),
         Request::SessionClose { id } if reg.close(&id) => Response::Closed,
         Request::SessionClose { .. } => error("unknown session"),
+        // The same answer whether the name has failures, none, or no account; the line names no one.
+        Request::Unlock { name } => {
+            budget.clear(&name);
+            log::info!(target: crate::login::AUDIT, "unlock: one name's sign-in failures cleared");
+            Response::Unlocked
+        }
     }
 }
 
@@ -105,6 +119,8 @@ pub struct Served {
     pub reg: Arc<dyn Sessions>,
     pub started: Instant,
     pub cert_sha256: Arc<str>,
+    /// The sign-in's failure budget, the one `login::Router` asks.
+    pub(crate) budget: Buckets,
 }
 
 /// Serves connections until an accept error. Only peers with uid `allowed` (root) are read from.
@@ -126,7 +142,13 @@ fn admit(conn: UnixStream, served: Served, allowed: u32) {
 
 async fn connection(mut conn: UnixStream, served: &Served) -> io::Result<()> {
     let resp = match read_request(&mut conn).await? {
-        Ok(req) => handle(req, &*served.reg, served.started, &served.cert_sha256),
+        Ok(req) => handle(
+            req,
+            &*served.reg,
+            served.started,
+            &served.cert_sha256,
+            &served.budget,
+        ),
         Err(msg) => error(msg),
     };
     let body = resp.encode();
@@ -183,14 +205,15 @@ mod tests {
 
     #[test]
     fn requests_against_a_fake_registry() {
-        let (reg, t) = (fake(), Instant::now());
-        match handle(Request::Status, &*reg, t, CERT) {
+        let (reg, t, b) = (fake(), Instant::now(), Buckets::new().unwrap());
+        let handle = |req| handle(req, &*reg, t, CERT, &b);
+        match handle(Request::Status) {
             Response::Status {
                 version, sessions, ..
             } => assert_eq!((version.as_str(), sessions), (env!("CARGO_PKG_VERSION"), 2)),
             r => panic!("{r:?}"),
         }
-        let Response::Sessions(rows) = handle(Request::SessionList, &*reg, t, CERT) else {
+        let Response::Sessions(rows) = handle(Request::SessionList) else {
             panic!()
         };
         assert_eq!(rows.len(), 2);
@@ -198,10 +221,47 @@ mod tests {
             (rows[0].id.as_str(), rows[0].kind.as_str()),
             ("s1", "virtual")
         );
-        let close = |id: &str| handle(Request::SessionClose { id: id.into() }, &*reg, t, CERT);
+        let close = |id: &str| handle(Request::SessionClose { id: id.into() });
         assert_eq!(close("s1"), Response::Closed);
         assert!(matches!(close("s1"), Response::Error { .. }));
         assert_eq!(reg.count(), 1);
+    }
+
+    /// Spends `name`'s budget: ten failures.
+    fn spend(b: &Buckets, name: &str) {
+        let now = std::time::Instant::now();
+        for _ in 0..10 {
+            b.check(name, now).unwrap().failed(now);
+        }
+        assert!(b.check(name, now).is_err());
+    }
+
+    /// `unlock` gives a spent name its room back and leaves another's spent, logged with no name; the
+    /// answer is `unlocked` for a spent name, one with no failures and one that doesn't exist.
+    #[test]
+    fn unlock_clears_one_names_budget() {
+        let (reg, t, b) = (fake(), Instant::now(), Buckets::new().unwrap());
+        let names = ["Alice", "carol", "jdv-no-such-user-xyz"];
+        // A name in none of their buckets.
+        let other = (0..)
+            .map(|i| format!("user{i}"))
+            .find(|o| names.iter().all(|n| b.index(o) != b.index(n)))
+            .unwrap();
+        spend(&b, "alice");
+        spend(&b, &other);
+        for name in names {
+            crate::log::capture::start();
+            let got = handle(Request::Unlock { name: name.into() }, &*reg, t, CERT, &b);
+            assert_eq!(got, Response::Unlocked, "{name}");
+            let lines = crate::log::capture::take();
+            assert_eq!(
+                lines,
+                ["INFO jdv::auth: unlock: one name's sign-in failures cleared"]
+            );
+        }
+        let now = std::time::Instant::now();
+        assert!(b.check("alice", now).is_ok(), "alice has room again");
+        assert!(b.check(&other, now).is_err(), "{other}'s is untouched");
     }
 
     fn me() -> u32 {
@@ -218,6 +278,7 @@ mod tests {
             reg: fake(),
             started: Instant::now(),
             cert_sha256: CERT.into(),
+            budget: Buckets::new().unwrap(),
         };
         admit(server, served, allowed);
         client

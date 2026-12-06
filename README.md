@@ -33,15 +33,19 @@ systemctl status jdvd
 sudo jdv status
 ```
 
-After the install `jdvd` serves that machine only. To let your users in, set two things in `JDVD_OPTS` in
-`/etc/default/jdvd`: where to listen, and a certificate, or `--self-signed-ok` to accept the self-signed one:
+After the install `jdvd` serves that machine only, and only members of the group `jdv-users` may sign in. To let
+your users in, follow "Putting JollyDV on a network" in the [install guide](docs/INSTALL.md), in order: a certificate
+their browsers verify, where to listen, their networks if many share one address, the users in `jdv-users`, and a
+firewall that admits port 8443 from their networks only. For a first try on a closed network, with the self-signed
+certificate:
 
 ```sh
+sudo usermod -aG jdv-users <user>
+# in /etc/default/jdvd:
 JDVD_OPTS="--listen 0.0.0.0:8443 --self-signed-ok"
 ```
 
-Restart with `sudo systemctl restart jdvd`, open TCP port 8443 to your users, then browse to `https://<host>:8443/`
-and sign in with a system account. The full steps are in the [install guide](docs/INSTALL.md).
+Restart with `sudo systemctl restart jdvd`, then browse to `https://<host>:8443/` and sign in as that user.
 
 ## Browsers
 
@@ -84,11 +88,15 @@ Two warnings:
 
 ## Known limitations
 
-- Sign-in uses local system accounts only (PAM, `pam_unix`). There is no multi-factor sign-in.
+- Sign-in uses local system accounts only (PAM, `pam_unix`). There is no multi-factor sign-in. On Linux only members
+  of the group `jdv-users` may sign in, and the package makes it empty when it doesn't exist.
+- On Linux, ten failed sign-ins for a name from outside the trusted sources stop further attempts on it from outside
+  for up to an hour. JollyDV itself never locks an account.
 - One desktop per user, and XFCE only.
 - Restarting or upgrading `jdvd` ends every session.
 - The certificate is self-signed by default, so browsers warn until you set a real one.
-- JollyDV is not meant to face the internet directly. Put a firewall or a VPN in front.
+- Serve other networks only as the install guide's "Putting JollyDV on a network" sets out, ending with a firewall
+  that admits only the networks that need it.
 - WebTransport's security review isn't done yet. Leave it off, its default, except for testing.
 - The Windows host is a preview: unsigned, Windows Server 2025 with Desktop Experience only, one connection at a
   time, H.264 only, and no sound or WebTransport.

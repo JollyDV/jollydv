@@ -62,6 +62,10 @@ impl World {
             ("deb-systemd-invoke", String::new()),
             ("systemd-tmpfiles", String::new()),
             ("update-alternatives", String::new()), // the terminal alternative
+            // jdv-users exists, so postinst makes no group.
+            ("getent", String::new()),
+            ("groupadd", String::new()),
+            ("groupdel", String::new()),
             // The helper, which postinst runs by its path (rewritten to this fake).
             (
                 "jdv-openh264",

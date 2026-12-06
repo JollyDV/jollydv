@@ -64,6 +64,10 @@ configure)
         echo "jdv: service's state go. Run 'apt install ./jdv_<version>_all.deb'; 'apt purge jdv' is safe after." >&2
     fi
 
+    # The group whose members may sign in when jdvd is given no --allow-group: made once, as a system group
+    # with nobody in it. One that exists, made here or by the admin, is left as it is.
+    getent group jdv-users >/dev/null || groupadd --system jdv-users
+
     # 1. /tmp/.X11-unix from the tmpfiles line, at install as at each start.
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/jdv.conf || echo "jdv: systemd-tmpfiles failed" >&2
 

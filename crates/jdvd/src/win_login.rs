@@ -424,6 +424,10 @@ mod tests {
             allow_root: false,
             #[cfg(unix)]
             account_of: crate::login::account_of,
+            #[cfg(unix)]
+            allowed: crate::login::allow_list(None),
+            #[cfg(unix)]
+            budget: crate::login_budget::Buckets::new().unwrap(),
         };
         let policy = Arc::new(FakePolicy::new(lockout, [], []));
         let host = "WIN-HOST".to_owned();

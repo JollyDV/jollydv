@@ -113,6 +113,24 @@ impl Drop for Held {
     }
 }
 
+/// Whether an account other than root may sign in, asked with its passwd entry's name and uid: its groups and
+/// the first ordinary uid (`jdv_platform_linux::accounts`). An error is a refusal. Root is under `--allow-root` alone.
+#[cfg(unix)]
+pub type Allowed = Arc<dyn Fn(&str, u32) -> io::Result<bool> + Send + Sync>;
+
+/// The allow-list for `groups` (`--allow-group`), or for every account with `None` (`--allow-all-accounts`):
+/// an account at or above the system's first ordinary uid, read once here, and a member of one of the groups.
+#[cfg(unix)]
+pub fn allow_list(groups: Option<Vec<String>>) -> Allowed {
+    use jdv_platform_linux::accounts::{in_any_group, system_uid_min};
+    let min = system_uid_min();
+    Arc::new(move |name, uid| match &groups {
+        _ if uid < min => Ok(false),
+        None => Ok(true),
+        Some(groups) => in_any_group(name, groups),
+    })
+}
+
 /// The limiter is shared with the connection limits of the listener.
 pub struct Router {
     pub pam: Pam,
@@ -127,6 +145,12 @@ pub struct Router {
     /// [`account_of`] in jdvd; a fake in tests.
     #[cfg(unix)]
     pub account_of: fn(&str) -> io::Result<(String, u32)>,
+    /// Who may sign in besides root ([`Allowed`]); asked on the blocking pool, after [`account_of`].
+    #[cfg(unix)]
+    pub allowed: Allowed,
+    /// The failure budget for sources outside the trusted ones.
+    #[cfg(unix)]
+    pub budget: crate::login_budget::Buckets,
 }
 
 impl Router {
@@ -175,11 +199,26 @@ impl Router {
     #[cfg(unix)]
     async fn pam_login(&self, user: String, password: Zeroizing<Vec<u8>>, peer: IpAddr) -> Resp {
         let from = peer.to_canonical();
+        // The failure budget first, for a source outside the trusted ones, as win_login.rs's: a spent
+        // budget is the limiter's 429, and PAM isn't called. It keys on the name lowercased too.
+        let reservation = match self.trusted.contains(peer) {
+            true => None,
+            false => match self.budget.check(&user, now()) {
+                Ok(reservation) => Some(reservation),
+                Err(refusal) => return spent(&refusal, peer),
+            },
+        };
         // The per-user rule keys on the name lowercased, so its spellings share one window where
         // NSS ignores case; PAM, the token and the sign-in lines keep the typed name.
         let held = match self.admit(&user.to_lowercase(), &user, peer).await {
             Ok(held) => held,
-            Err(refused) => return refused,
+            Err(refused) => {
+                // PAM wasn't called: nothing to count.
+                if let Some(r) = reservation {
+                    r.succeeded();
+                }
+                return refused;
+            }
         };
         // `Pam::authenticate` releases PAM's lock before it returns, so the padding is outside it.
         // The ticket is finished on the blocking thread, so a dropped connection still counts.
@@ -190,9 +229,11 @@ impl Router {
             self.allow_root,
             self.account_of,
         );
+        let allowed = Arc::clone(&self.allowed);
         // PAM_RHOST, in canonical form as the audit lines have it.
         let rhost = from.to_string();
-        // `Some((entry's name, root))` once PAM accepts. Any uid-0 name is root; a failed lookup
+        // `Some((entry's name, root))` once PAM accepts. Any uid-0 name is root, under
+        // `--allow-root` alone; any other account must pass the allow-list. A failed lookup
         // fails closed, as does an entry whose own name looks up to another (`Alice` finding a
         // case-blind directory's entry behind the local `alice`'s). Every name runs one
         // PAM transaction, under the entry's name as the session's is, a refused one under
@@ -201,11 +242,20 @@ impl Router {
             let entry = account_of(&name)
                 .ok()
                 .filter(|e| account_of(&e.0).is_ok_and(|own| own == *e))
-                .filter(|&(_, uid)| uid != 0 || allow_root);
+                .filter(|(account, uid)| match uid {
+                    0 => allow_root,
+                    _ => allowed(account, *uid).unwrap_or(false),
+                });
             let asked = entry.as_ref().map_or(NO_ACCOUNT, |e| &e.0);
             let accepted = pam.authenticate_from(asked, password, &rhost).is_ok();
             let ok = entry.filter(|_| accepted);
             held.settle(ok.is_some());
+            // Every refusal is the budget's failure, the reserved name's included.
+            match (reservation, &ok) {
+                (Some(r), None) => r.failed(now()),
+                (Some(r), Some(_)) => r.succeeded(),
+                (None, _) => {}
+            }
             ok
         });
         let ok = ok.await.unwrap_or(None);
@@ -258,6 +308,22 @@ impl Router {
         tokio::time::sleep(delay).await;
         Ok(held)
     }
+}
+
+/// A spent budget's 429, as the limiter's, its wait in whole seconds rounded up. The bucket's refusals
+/// are logged at most once a window, with their count and no name, so a guessed name leaves no line of
+/// its own.
+#[cfg(unix)]
+fn spent(refusal: &crate::login_budget::Refusal, peer: IpAddr) -> Resp {
+    let wait = refusal.retry_after;
+    let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    if let Some(refused) = refusal.log {
+        let from = peer.to_canonical();
+        log::warn!(target: AUDIT, "sign-in budget spent from={from} refused={refused} retry_after_s={secs}");
+    }
+    let mut r = error(S::TOO_MANY_REQUESTS, "rate_limited");
+    r.headers_mut().insert(RETRY_AFTER, secs.into());
+    r
 }
 
 /// Waits until the reply is due: the next step of the 300 ms grid from `started`, the check's start.
@@ -339,7 +405,20 @@ mod tests {
             "nouid" => Err(io::ErrorKind::NotFound.into()),
             "Alice" => Ok(("alice".to_owned(), 5000)),
             "Bob" | "bob" => Ok(("bob".to_owned(), 1001)),
+            "daemon" => Ok((name.to_owned(), 2)),
+            "Outsider" => Ok(("outsider".to_owned(), 1000)),
             _ => Ok((name.to_owned(), 1000)),
+        }
+    }
+
+    /// The allow-list, asked with the passwd entry's name (`Outsider` finds `outsider`): `outsider` is in no allowed
+    /// group, nor is root, which `--allow-root` alone governs; `broken`'s group lookup fails; a uid below 1000 is
+    /// below the first ordinary uid.
+    fn fake_allowed(name: &str, uid: u32) -> io::Result<bool> {
+        match name {
+            "outsider" | "root" | "toor" => Ok(false),
+            "broken" => Err(io::Error::other("lookup failed")),
+            _ => Ok(uid >= 1000),
         }
     }
 
@@ -358,6 +437,8 @@ mod tests {
             trusted: Default::default(),
             allow_root,
             account_of: fake_account,
+            allowed: Arc::new(fake_allowed),
+            budget: crate::login_budget::Buckets::new().unwrap(),
         };
         (r, pam)
     }
@@ -632,6 +713,137 @@ mod tests {
         let lines = crate::log::capture::take();
         assert!(lines[0].ends_with(r#" user="Alice""#), "{lines:?}");
         assert!(lines[1].ends_with(r#" user="Bob""#), "{lines:?}");
+    }
+
+    /// An account outside the allowed groups, one below the first ordinary uid and one whose lookup fails each
+    /// take the reserved name's path: a wrong password's answer on the same step, and PAM sees only the reserved
+    /// name, even a PAM that accepts every name. A member signs in.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn an_account_the_allow_list_refuses_takes_the_reserved_name() {
+        let res = login(&router(), "alice", "x", 1).await;
+        let want = (res.status(), res.headers().clone(), res.into_body());
+        let (r, pam) = router_on(false, TestPam(Mutex::default(), true, Mutex::default()));
+        for u in ["outsider", "Outsider", "daemon", "broken"] {
+            let t = T::now();
+            let res = login(&r, u, "pw", 1).await;
+            assert!(t.elapsed() >= PAD && t.elapsed() < PAD * 2, "{u}");
+            let got = (res.status(), res.headers().clone(), res.into_body());
+            assert_eq!(got, want, "{u}");
+            assert_eq!(pam.take(), [NO_ACCOUNT], "{u}");
+        }
+        assert_eq!(lock(&r.tokens).len(), 0, "no token issued");
+        assert_eq!(login(&r, "alice", "pw", 2).await.status(), 200);
+        assert_eq!(pam.take(), ["alice"]);
+    }
+
+    /// The allow-list jdvd builds: with no group rule every account at or above the first ordinary uid; with
+    /// one, only a member; below that uid, nobody. An unknown account is a lookup error.
+    #[cfg(unix)]
+    #[test]
+    fn the_allow_list_checks_the_groups_and_the_first_ordinary_uid() {
+        let id = |a: &[&str]| {
+            let out = std::process::Command::new("id").args(a).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let me = id(&["-un"]);
+        let primary = id(&["-gn", &me]);
+        let min = jdv_platform_linux::accounts::system_uid_min();
+        let all = allow_list(None);
+        assert!(all(&me, min).unwrap() && !all(&me, min - 1).unwrap());
+        let mine = allow_list(Some(vec![primary]));
+        assert!(mine(&me, min).unwrap() && !mine(&me, min - 1).unwrap());
+        let other = allow_list(Some(vec!["jdv-no-such-group-xyz".to_owned()]));
+        assert!(!other(&me, min).unwrap());
+        assert!(other("jdv-no-such-user-xyz", min).is_err());
+    }
+
+    /// The address of `send`'s source `from`.
+    fn source(from: u16) -> IpAddr {
+        IpAddr::from([0x2001, 0xdb8, from / 64, from % 64, 0, 0, 0, 1])
+    }
+
+    /// Ten failures from untrusted sources spend a name's budget: the next untrusted attempt is the limiter's 429,
+    /// with no PAM call, and the refusal is logged once, with a count and no name. A trusted source still reaches
+    /// PAM, and its failures don't count.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_spent_budget_refuses_untrusted_attempts_before_pam() {
+        let (mut r, pam) = router_with(false);
+        r.trusted = Trusted::parse([source(100).to_string()]).unwrap();
+        // Trusted failures first: they spend nothing.
+        for _ in 0..12 {
+            assert_eq!(login(&r, "ghost", "x", 100).await.status(), 401);
+        }
+        for from in 1..=10 {
+            assert_eq!(login(&r, "ghost", "x", from).await.status(), 401, "{from}");
+        }
+        assert_eq!(pam.take().len(), 22);
+        crate::log::capture::start();
+        for from in [11, 12] {
+            let res = login(&r, "ghost", "x", from).await;
+            assert_eq!(res.status(), 429);
+            let wait: u64 = res.headers()[RETRY_AFTER]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((1..=3600).contains(&wait), "{wait}");
+            assert_eq!(res.into_body(), br#"{"error":"rate_limited"}"#);
+        }
+        assert_eq!(pam.calls(), 0, "PAM isn't asked");
+        let lines = crate::log::capture::take();
+        let spent: Vec<_> = lines.iter().filter(|l| l.contains("budget")).collect();
+        assert_eq!(spent.len(), 1, "{lines:?}");
+        assert!(
+            spent[0].starts_with("WARN jdv::auth: sign-in budget spent from="),
+            "{spent:?}"
+        );
+        assert!(
+            spent[0].contains(" refused=1 ") && !spent[0].contains("ghost"),
+            "{spent:?}"
+        );
+        // The trusted source still reaches PAM.
+        assert_eq!(login(&r, "ghost", "x", 100).await.status(), 401);
+        assert_eq!(pam.take(), ["ghost"]);
+    }
+
+    /// Eleven untrusted attempts at once on a fresh name make at most ten PAM calls.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn parallel_attempts_cannot_pass_the_budget() {
+        let (r, pam) = router_with(false);
+        let tries = (1..=11).map(|from| login(&r, "zed", "x", from));
+        let res = futures_util::future::join_all(tries).await;
+        assert!(pam.calls() <= 10, "{}", pam.calls());
+        assert!(res.iter().any(|r| r.status() == 429));
+    }
+
+    /// The same twelve untrusted attempts, for names that exist and names that don't, refused by the allow-list or
+    /// not: every answer's status, headers, body and time are the same, before, at and after the spent budget.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn the_budget_answers_alike_for_every_name() {
+        let mut seen = Vec::new();
+        for name in [
+            "alice", "Bob", "nouid", "ghost", "outsider", "daemon", "root",
+        ] {
+            let r = router();
+            let mut script = Vec::new();
+            for from in 1..=12 {
+                let t = T::now();
+                let res = login(&r, name, "x", from).await;
+                let head = (res.status(), res.headers().clone());
+                script.push((head, res.into_body(), t.elapsed()));
+            }
+            seen.push((name, script));
+        }
+        let first = &seen[0].1;
+        assert_eq!(first[9].0.0, 401);
+        assert_eq!(first[10].0.0, 429);
+        for (name, script) in &seen {
+            assert_eq!(script, first, "{name}");
+        }
     }
 
     /// PAM held past the first step moves a real account's failure and a name
