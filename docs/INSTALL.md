@@ -22,8 +22,8 @@ sudo apt update
 sudo apt install ./jollydv_<version>_amd64.deb
 ```
 
-The file's name carries the release's version: the beta's is `jollydv_0.2.0-beta.3_amd64.deb`. The package inside it
-is version `0.2.0~beta.3`, which is what `dpkg -l jollydv` shows.
+The file's name carries the release's version: the beta's is `jollydv_0.2.0-beta.4_amd64.deb`. The package inside it
+is version `0.2.0~beta.4`, which is what `dpkg -l jollydv` shows.
 
 0.2.0-beta.2 recommended `firefox`, which on Ubuntu installs a snap. If an install of it stopped with an error from
 `firefox`, run `sudo apt remove firefox`, then install this release as above.
@@ -497,7 +497,7 @@ sudo apt install ./jollydv_<version>_amd64.deb
   self-signed pair, and the start after you set `--listen` makes another, because the names change. So note the
   fingerprint after your last change of `--listen`, not before; browsers warn again for each new pair.
 - **Over an internal development build.** Development builds from before the beta are versioned `0.2.0~git…`, which
-  sorts above the `0.2.0~beta.3` release, so apt treats the beta as a downgrade. Install over one with
+  sorts above the `0.2.0~beta.4` release, so apt treats the beta as a downgrade. Install over one with
   `sudo apt install --allow-downgrades ./jollydv_<version>_amd64.deb`. A later release needs no such flag.
 
 Remove the package over SSH, **never from inside a JollyDV session**. The removal ends that session, and the removal with
