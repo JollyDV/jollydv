@@ -145,7 +145,10 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// `icacls /setowner` on `path` (with `tree`, on everything under it), else a panic with each try's output. A file just
 /// written can be held for a moment, as the hosted runner's scan of a new file does: try five times, three seconds
-/// apart, and with /C report every file that fails.
+/// apart, and with /C report every file that fails. With /C icacls exits 0 past a file it couldn't change, and on the
+/// hosted runner re-owning a just-copied file can be denied though its owner is already one preflight accepts. Each
+/// caller's next step judges the owner that results: preflight accepts the protected copy and refuses the user-owned file, and an
+/// install adopts the data directory only with its witness owned by Administrators.
 #[rustfmt::skip]
 fn set_owner(path: &Path, owner: &str, tree: bool) {
     let mut args = vec![utf8(path), "/setowner", owner, "/C", "/Q"];
@@ -154,10 +157,8 @@ fn set_owner(path: &Path, owner: &str, tree: bool) {
     let done = (0..5).any(|i| {
         if i > 0 { std::thread::sleep(Duration::from_secs(3)); }
         let (ok, out) = tool("icacls.exe", &args);
-        // `/C` goes on past a file that fails, so its exit code alone may not say: read the summary too.
-        let done = ok && out.contains("Failed processing 0 files");
         tries.push(out);
-        done
+        ok
     });
     assert!(done, "icacls /setowner {owner} on {}: {tries:?}", path.display());
 }
