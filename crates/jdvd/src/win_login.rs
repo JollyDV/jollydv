@@ -730,6 +730,16 @@ mod tests {
         assert_eq!(fx.fake.calls(), 3);
     }
 
+    /// The Windows failure budget applies to a trusted source as to any other.
+    #[tokio::test(start_paused = true)]
+    async fn a_trusted_sources_spent_budget_still_refuses() {
+        let mut fx = spending([Err(5)]);
+        fx.router.trusted = crate::trusted_source::Trusted::parse([FROM]).unwrap();
+        fail(&fx, "alice", 2).await;
+        spent(&login(&fx, "alice", "x").await);
+        assert_eq!(fx.fake.calls(), 2);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_policy_change_is_picked_up_at_the_next_read() {
         let fx = spending([Ok(Some((10, MIN * 30))), Ok(Some((2, MIN * 30)))]);
