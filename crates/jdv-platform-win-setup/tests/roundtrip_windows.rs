@@ -149,8 +149,10 @@ fn protected_copy(source: &Path) -> Scratch {
     let copy = Scratch::new("source");
     copy_tree(source, &copy.0);
     let grant = ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/T", "/Q"];
-    assert!(tool("icacls.exe", &[&[utf8(&copy.0)][..], &grant].concat()).0, "protect the copy");
-    assert!(tool("icacls.exe", &[utf8(&copy.0), "/setowner", "*S-1-5-32-544", "/T", "/Q"]).0, "own the copy");
+    let (ok, out) = tool("icacls.exe", &[&[utf8(&copy.0)][..], &grant].concat());
+    assert!(ok, "protect the copy: {out}");
+    let (ok, out) = tool("icacls.exe", &[utf8(&copy.0), "/setowner", "*S-1-5-32-544", "/T", "/Q"]);
+    assert!(ok, "own the copy: {out}");
     copy
 }
 
