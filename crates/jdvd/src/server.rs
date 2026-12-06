@@ -1306,6 +1306,12 @@ pub(crate) mod tests {
     /// Serves `cfg`, made under `dir` by [`config`]; `operator` as for [`start`].
     #[cfg(unix)]
     async fn launch(dir: PathBuf, cfg: Config, operator: bool) -> Fx {
+        launch_with(dir, cfg, operator, Pam::new(Arc::new(TestPam))).await
+    }
+
+    /// [`launch`] on `pam`.
+    #[cfg(unix)]
+    async fn launch_with(dir: PathBuf, cfg: Config, operator: bool, pam: Pam) -> Fx {
         let tls_dir = dir.join("tls");
         let (tls_cert, trusted) = if operator {
             let (c, k) = operator_pair(&dir);
@@ -1321,12 +1327,7 @@ pub(crate) mod tests {
             TcpListener::bind(cfg.listen[0]).await.unwrap()
         };
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(serve(
-            listener,
-            cfg,
-            Unsupported,
-            Pam::new(Arc::new(TestPam)),
-        ));
+        tokio::spawn(serve(listener, cfg, Unsupported, pam));
         Fx {
             addr,
             client: trusting(&trusted),
@@ -2502,6 +2503,152 @@ pub(crate) mod tests {
         let mut other = connect_from(&f, 3).await;
         assert!(closes_within(&mut other, Duration::from_secs(2)).await);
         assert!(!closes_within(&mut trusted, Duration::from_millis(200)).await);
+    }
+
+    /// A PAM that takes `pw` for every name.
+    struct EveryonePam;
+    #[cfg(unix)]
+    impl PamBackend for EveryonePam {
+        fn authenticate(&self, _user: &str, password: &[u8]) -> Result<(), AuthError> {
+            match password {
+                b"pw" => Ok(()),
+                _ => Err(AuthError::Denied),
+            }
+        }
+    }
+
+    /// One response on the keep-alive `t`: its head, lower-cased, and its body.
+    async fn response(t: &mut TlsStream<TcpStream>) -> io::Result<(String, Vec<u8>)> {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(t.read_u8().await?);
+        }
+        let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+        let len = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length: "));
+        let mut body = vec![0; len.map_or(0, |n| n.trim().parse().unwrap())];
+        t.read_exact(&mut body).await?;
+        Ok((head, body))
+    }
+
+    /// Client `i` from 127.0.0.5, on one connection: loads `/`, signs in as `user{i}`, upgrades `/ws` and
+    /// sends the token, up to `auth_ok`. An error says where it was refused.
+    async fn class_client(f: &Fx, i: usize) -> Result<(), String> {
+        // An I/O error: jdvd closed the connection, refused or evicted.
+        let at = |what: &'static str| move |e: io::Error| format!("{i} closed at {what}: {e}");
+        let name = ServerName::try_from("localhost").unwrap();
+        let mut t = f
+            .client
+            .connect(name, connect_from(f, 5).await)
+            .await
+            .map_err(at("tls"))?;
+        let mut ask = async |req: String| {
+            t.write_all(req.as_bytes()).await?;
+            response(&mut t).await
+        };
+        let (h, _) = ask("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".into())
+            .await
+            .map_err(at("/"))?;
+        h.starts_with("http/1.1 200")
+            .then_some(())
+            .ok_or(format!("{i} /: {h}"))?;
+        let body = format!(r#"{{"user":"user{i}","password":"pw"}}"#);
+        let json = "Origin: https://localhost\r\nContent-Type: application/json";
+        let post = format!(
+            "POST /login HTTP/1.1\r\nHost: localhost\r\n{json}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let (h, body) = ask(post).await.map_err(at("login"))?;
+        h.starts_with("http/1.1 200")
+            .then_some(())
+            .ok_or(format!("{i} login: {h}"))?;
+        let body = String::from_utf8_lossy(&body);
+        let token = body
+            .split_once(r#""token":""#)
+            .and_then(|(_, r)| r.split_once('"'));
+        let (token, _) = token.ok_or(format!("{i} login: no token in {body}"))?;
+        let token = BASE64URL_NOPAD.decode(token.as_bytes()).unwrap();
+        let key = data_encoding::BASE64.encode(&[7u8; 16]);
+        let ws = format!(
+            "GET /ws HTTP/1.1\r\nHost: localhost\r\nOrigin: https://localhost\r\nUpgrade: websocket\r\nConnection: upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n"
+        );
+        let (h, _) = ask(ws).await.map_err(at("ws"))?;
+        h.starts_with("http/1.1 101")
+            .then_some(())
+            .ok_or(format!("{i} ws: {h}"))?;
+        // The auth message in one masked binary frame.
+        let head = jdv_proto::frame::Header {
+            channel: 0,
+            msg_type: 1,
+            flags: 0,
+            length: 32,
+        };
+        let mask = [1u8, 2, 3, 4];
+        let mut frame = vec![0x82, 0x80 | 40];
+        frame.extend(mask);
+        let payload = head.encode().into_iter().chain(token);
+        frame.extend(payload.enumerate().map(|(k, b)| b ^ mask[k % 4]));
+        t.write_all(&frame).await.map_err(at("auth"))?;
+        let mut fh = [0u8; 2];
+        t.read_exact(&mut fh).await.map_err(at("auth_ok"))?;
+        let mut len = usize::from(fh[1] & 0x7f);
+        if len == 126 {
+            len = usize::from(t.read_u16().await.map_err(at("auth_ok"))?);
+        }
+        let mut msg = vec![0; len];
+        t.read_exact(&mut msg).await.map_err(at("auth_ok"))?;
+        let got = jdv_proto::frame::Header::decode(&msg).map(|h| h.msg_type);
+        (fh[0] == 0x82 && got == Ok(2))
+            .then_some(())
+            .ok_or(format!("{i} auth_ok: {fh:?} {got:?}"))
+    }
+
+    /// Thirty clients at once from 127.0.0.5, `trusted` or not, while 64 other sources fill the table with
+    /// unauthenticated connections (4 each of 256 with the trusted set, 1 each of 64 without), so every
+    /// arrival must evict: each client's outcome, within ten seconds.
+    #[cfg(unix)]
+    async fn thirty_clients(trusted: bool) -> Vec<Result<(), String>> {
+        let name = format!("class-{trusted}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(format!("jdvd-server-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        let mut cfg = config(&dir, &[]);
+        if trusted {
+            cfg.trusted =
+                Trusted::parse([std::net::Ipv4Addr::new(127, 0, 0, 5).to_string()]).unwrap();
+        }
+        let f = launch_with(dir, cfg, false, Pam::new(Arc::new(EveryonePam))).await;
+        let mut others = Vec::new();
+        for n in 10..74 {
+            for _ in 0..if trusted { 4 } else { 1 } {
+                others.push(connect_from(&f, n).await);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await; // accepted and admitted
+        let all = futures_util::future::join_all((0..30).map(|i| class_client(&f, i)));
+        tokio::time::timeout(Duration::from_secs(10), all)
+            .await
+            .expect("ten seconds")
+    }
+
+    /// A class behind one trusted address: none of the thirty is refused, and all attach.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn thirty_clients_from_a_trusted_address_all_attach() {
+        let seen = thirty_clients(true).await;
+        let refused: Vec<_> = seen.iter().filter_map(|r| r.as_ref().err()).collect();
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+
+    /// Without the trusted set the same thirty meet at least one refusal: a closed connection or a 429.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn thirty_clients_without_trust_meet_a_refusal() {
+        let seen = thirty_clients(false).await;
+        let refused: Vec<_> = seen.iter().filter_map(|r| r.as_ref().err()).collect();
+        assert!(!refused.is_empty());
+        let kind = |e: &&String| e.contains(" closed at ") || e.contains("http/1.1 429");
+        assert!(refused.iter().all(kind), "{refused:?}");
     }
 
     #[cfg(unix)]
