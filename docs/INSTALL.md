@@ -52,6 +52,26 @@ The package enables `jdvd.service` and starts it. Check that it runs:
 systemctl status jdvd
 ```
 
+### Let other machines in
+
+After the install `jdvd` serves this machine only: it listens on the IPv4 and IPv6 loopback addresses, port 8443.
+Two steps let your users' browsers in. Both go in `JDVD_OPTS` in `/etc/default/jdvd`, whose comments show them too:
+
+1. **Say where to listen**, with `--listen ADDR:PORT` for each address: for example `--listen 0.0.0.0:8443` for every
+   IPv4 address of the machine.
+2. **Give a certificate** that browsers can verify, with `--tls-cert` and `--tls-key` (see
+   [A real certificate](#a-real-certificate)). Or accept `jdvd`'s own self-signed certificate on that address with
+   `--self-signed-ok`: browsers then warn, and a user can't tell your machine from an impostor's unless they compare
+   the certificate's fingerprint (see [The self-signed pair](#the-self-signed-pair)).
+
+```sh
+JDVD_OPTS="--listen 0.0.0.0:8443 --self-signed-ok"
+```
+
+Then restart `jdvd` with `sudo systemctl restart jdvd`. With step 1 alone `jdvd` refuses to start and the journal
+says why: it serves an address other than loopback only on your certificate or with `--self-signed-ok`. With neither
+step it goes on serving loopback only.
+
 ## The OpenH264 question
 
 During the install, `debconf` asks:
@@ -107,13 +127,33 @@ Browsers need a certificate for the page to load without a warning.
 
 ### The self-signed pair
 
-On its first start, `jdvd` makes a self-signed pair in `/var/lib/jdv/tls` (`cert.pem` and `key.pem`). It makes it
-once, keeps it, and gives each file mode 0600. It is the fallback: browsers warn about it, and each user must click
-through the warning. The first start logs a line beginning `jdvd: TLS:`; read it with:
+On its first start, `jdvd` makes a self-signed pair in `/var/lib/jdv/tls` (`cert.pem` and `key.pem`, each mode
+0600). It is the fallback: browsers warn about it, each user must click through the warning, and `jdvd` serves it
+on an address other than loopback only with `--self-signed-ok`.
+
+The certificate names the machine's host name, `localhost` and each address `jdvd` listens on: with no `--listen`,
+`127.0.0.1` and the IPv6 loopback address. An address that means "every address", such as `0.0.0.0`, names none.
+`jdvd` lists those names in the file `names` beside the pair, keeps the pair while they stay the same, and makes a new
+pair at the start when they differ. So browsers warn again after:
+
+- a change of the host name, or of `--listen`, even one that only changes the order of the addresses;
+- the first start after an upgrade from a release that kept no `names` file.
+
+A pair that you copied into `/var/lib/jdv/tls` yourself is replaced in the same way: give your own pair with
+`--tls-cert` and `--tls-key` instead.
+
+**The fingerprint.** Each start logs the SHA-256 fingerprint of the certificate `jdvd` serves, as
+`certificate sha256` and 64 hexadecimal digits, followed by `(built-in)` for this pair and `(built-in, new)` when
+that start made it. `sudo jdv status` prints the same digits. Read the line with:
 
 ```sh
-journalctl -u jdvd -n 50
+journalctl -u jdvd | grep 'certificate sha256' | tail -n 1
 ```
+
+Before you click through the browser's warning, open the certificate from the warning page and find its SHA-256
+fingerprint. The log line has the digits in lower case; browsers often write them in capitals, in pairs with colons
+or spaces between them. Compare the 64 digits and ignore the case and the separators: if they are the same, the
+certificate is the one your `jdvd` serves.
 
 ### A real certificate
 
@@ -128,8 +168,13 @@ sudoedit /etc/default/jdvd
 Set the line, with your own name in the paths. Values cannot contain spaces:
 
 ```sh
-JDVD_OPTS="--tls-cert /etc/letsencrypt/live/jdv.example.org/fullchain.pem --tls-key /etc/letsencrypt/live/jdv.example.org/privkey.pem"
+JDVD_OPTS="--listen 0.0.0.0:8443 --tls-cert /etc/letsencrypt/live/jdv.example.org/fullchain.pem --tls-key /etc/letsencrypt/live/jdv.example.org/privkey.pem"
 ```
+
+**The key file is private.** `jdvd` refuses to start when the key file has any permission bit for its group or for
+others, or when it belongs to a user other than root. The journal names the file and what is wrong with it; for the
+permission bits, `chmod 600` on it is the fix. The check follows a symbolic link to the file it names. `jdvd` exits
+with status 2 then, so systemd does not restart it.
 
 `jdvd` reads the certificate once, when it starts. Restart it to use the new pair:
 
@@ -148,7 +193,8 @@ Open this address in Chrome or Firefox (for a Windows host, Chrome: see "JollyDV
 https://jdv.example.org:8443/
 ```
 
-If you still have the self-signed pair, the browser warns first; continue past the warning.
+If you still have the self-signed pair, the browser warns first: compare the certificate's fingerprint with the one
+`jdvd` logged (see [The self-signed pair](#the-self-signed-pair)), then continue past the warning.
 
 Sign in with a system account's name and password. The first sign-in starts that user's desktop. Each user has one
 desktop. If the same user signs in a second time, from another browser, the second sign-in takes the desktop over
@@ -168,7 +214,13 @@ sudo jdv session list
 sudo jdv session close <id>
 ```
 
-`sudo jdv status` prints the version, how long `jdvd` has been up and how many sessions are live.
+`sudo jdv status` prints the version, how long `jdvd` has been up and how many sessions are live, then the
+fingerprint of the certificate it serves:
+
+```text
+jdvd <version>, up 3600s, 1 session(s)
+certificate sha256 <64 hexadecimal digits>
+```
 
 `sudo jdv session list` prints one line per session, with these columns separated by tabs:
 
@@ -200,6 +252,7 @@ A change takes effect when `jdvd` restarts, and **a restart ends every session**
 | `--max-bitrate-bps N` | Ceiling for the encoder's bitrate, in bits per second. | `10000000` |
 | `--max-fps N` | Ceiling for the frame rate. | `30` |
 | `--idle-timeout SECS` | Ends a session left unattended this many seconds. | Off |
+| `--listen ADDR:PORT` | An address and port to serve on. It may be given more than once. See [Port and address](#port-and-address). | The loopback addresses, port 8443 |
 | `--file-transfer on\|off` | Lets sessions upload and download files. `off` stops every transfer. | `on` |
 | `--clipboard on\|off` | Relays clipboard text both ways. `off` relays none. See [File transfer limits](#file-transfer-limits). | `on` |
 | `--file-quota-transfers N` | Transfers each session may make per rolling hour, 1 to 10000. See [File transfer limits](#file-transfer-limits). | `1000` |
@@ -207,7 +260,8 @@ A change takes effect when `jdvd` restarts, and **a restart ends every session**
 | `--audio on\|off` | Sends the desktop's sound to the browser. It adds up to 96 kbit/s beside the bitrate ceiling. See [Sound](#sound). | `on` |
 | `--webtransport on\|off` | Adds a second transport over UDP on the same port number. Linux only, and only in a build with WebTransport: the packages have none and refuse `on`. See [WebTransport](#webtransport). | `off` |
 | `--tls-cert PATH` | PEM certificate. Needs `--tls-key` as well. | A self-signed pair |
-| `--tls-key PATH` | PEM private key. Needs `--tls-cert` as well. | A self-signed pair |
+| `--tls-key PATH` | PEM private key. Needs `--tls-cert` as well. Only root may own it, with no permission for group or others. | A self-signed pair |
+| `--self-signed-ok` | Serves addresses other than loopback on the self-signed pair. See [Let other machines in](#let-other-machines-in). | Refused |
 | `--openh264-path PATH` | Where `jdvd` looks for the H.264 library. Leave it alone: the agent uses the fixed path `/usr/lib/jdv/libopenh264.so`. | `/usr/lib/jdv/libopenh264.so` |
 | `--web-dir DIR` | The web bundle. | The unit passes `/usr/share/jdv/web`. |
 | `--session-worker-path PATH` | Each session's worker program. It must be a regular file that only root can change, or `jdvd` refuses to start. Linux only. | `jdv-session-worker` next to `jdvd` (`/usr/lib/jdv/jdv-session-worker` in the package) |
@@ -219,8 +273,19 @@ A change takes effect when `jdvd` restarts, and **a restart ends every session**
 status 2. The unit's `RestartPreventExitStatus=2` then stops systemd from restarting it, so check a change with
 `systemctl status jdvd` after the restart.
 
-**Port and address.** `jdvd` listens on TCP port 8443 on every IPv4 address (`0.0.0.0`), and on no IPv6 address. No
-flag changes the port or the address. With `--webtransport on` it also uses UDP port 8443.
+#### Port and address
+
+With no `--listen`, `jdvd` listens on TCP port 8443 on the IPv4 loopback address, `127.0.0.1`, and on the IPv6
+loopback address where the machine has IPv6. Each `--listen ADDR:PORT` names one address and port to serve on instead,
+and the flag may be given more than once:
+
+- an IPv4 address is written `ADDR:PORT`, and `0.0.0.0:8443` is every IPv4 address;
+- an IPv6 address goes in brackets, and `[::]:8443` is every IPv6 address, and no IPv4 one;
+- the port can't be 0, and the same address and port given twice is refused.
+
+An address other than loopback needs a certificate or `--self-signed-ok`
+(see [Let other machines in](#let-other-machines-in)). With `--webtransport on`, `jdvd` also uses UDP on each of the
+same addresses and ports.
 
 `JDV_LOG=debug` (see [Logs](#logs)) is set in the environment, not as a flag.
 
@@ -321,6 +386,11 @@ sudo apt install ./jollydv_<version>_amd64.deb
 - With **a session live**, the upgrade does not restart `jdvd`, so nobody loses a desktop. The new files are on disk
   and `jdvd` still runs the old version. A session started in between gets the new agent. Finish the upgrade soon:
   once `sudo jdv session list` shows no session, run `sudo dpkg-reconfigure jollydv`.
+- **From v0.2.0-beta.3 or earlier, `jdvd` serves loopback only after the upgrade.** Those releases listened on every
+  IPv4 address. Set `--listen` and a certificate, or `--self-signed-ok`, as in
+  [Let other machines in](#let-other-machines-in), then restart `jdvd`. The first start after the upgrade makes a new
+  self-signed pair, and the start after you set `--listen` makes another, because the names change. So note the
+  fingerprint after your last change of `--listen`, not before; browsers warn again for each new pair.
 - **Over an internal development build.** Development builds from before the beta are versioned `0.2.0~git…`, which
   sorts above the `0.2.0~beta.3` release, so apt treats the beta as a downgrade. Install over one with
   `sudo apt install --allow-downgrades ./jollydv_<version>_amd64.deb`. A later release needs no such flag.
@@ -406,9 +476,10 @@ no sound package; it recommends `pipewire-pulse | pulseaudio`, so a host with ne
 
 ## Known limitations
 
-- **WebTransport's security review isn't done yet.** Leave `--webtransport` off, its default, except for testing.
-  On lossy links it is also slower than WebSocket at the 95th percentile, and on very lossy links (about 200 ms with
-  3% loss) it may not start a picture at all. Use WebSocket, the default.
+- **WebTransport's security review isn't done yet.** The packages are built without it. In a build from source that
+  has it, leave `--webtransport` off, its default, except for testing. On lossy links it is also slower than
+  WebSocket at the 95th percentile, and on very lossy links (about 200 ms with 3% loss) it may not start a picture
+  at all. Use WebSocket, the default.
 - **Sound follows the picture** by roughly 0.1 to 0.2 s. JollyDV's sync target isn't met yet.
 - **Two sound servers on a PipeWire host.** On a host that uses PipeWire, installing JollyDV also installs PulseAudio,
   through the Xfce desktop packages, so two sound servers are installed; JollyDV uses whichever answers. A fix is
@@ -534,8 +605,14 @@ The installer also stops, naming the cause, when PowerShell is not in full langu
 ### Install
 
 ```powershell
-.\install.ps1
+.\install.ps1 -SelfSignedOk
 ```
+
+On Windows the service listens on every IPv4 address of the machine, port 8443: the installer gives `jdvd`
+`--listen 0.0.0.0:8443` unless `-JdvdArgs` holds a `--listen` of its own, and the firewall rule is what limits who
+reaches the port. `jdvd` serves such an address only on your certificate or with its self-signed one accepted, so
+the installer stops, before any change, unless `-JdvdArgs` holds `--tls-cert` (see "The certificate" below) or you
+pass `-SelfSignedOk`.
 
 First the installer asks the OpenH264 question (next section). Then it prints every change it will make, one per
 line, and asks `Proceed? [y/N]`. Nothing has changed before you answer. The changes are:
@@ -552,7 +629,7 @@ it finds a service, directory, firewall rule or Apps & Features entry of those n
 For an unattended install, pass `-Yes` and answer the OpenH264 question on the command line:
 
 ```powershell
-.\install.ps1 -Yes -OpenH264 No
+.\install.ps1 -Yes -OpenH264 No -SelfSignedOk
 ```
 
 Without a console and without `-Yes`, the installer stops with exit code 1. Exit codes: 0 done; 3010 done, restart
@@ -652,9 +729,9 @@ case, an install while an RDP session is connected, is untested.**
 
 ### Windows flags and installer parameters
 
-The `jdvd` flags of the Linux table apply on Windows too, except `--webtransport on` (refused: Linux only) and
-`--session-worker-path` (Linux only). Sound is not available on a Windows host. Set them with `-JdvdArgs`. These
-flags exist on Windows only:
+The `jdvd` flags of the Linux table apply on Windows too, except `--webtransport on` (refused: the Windows build
+has no WebTransport) and `--session-worker-path` (Linux only). Sound is not available on a Windows host. Set them
+with `-JdvdArgs`. These flags exist on Windows only:
 
 | `jdvd.exe` flag | What it does | Default |
 |---|---|---|
@@ -674,6 +751,7 @@ The parameters of `install.ps1`:
 | `-OpenH264 Yes\|No` | Answers the OpenH264 question. |
 | `-VirtualDisplay Trust\|Off` | Installs the virtual display driver and trusts its signer, or leaves it off. |
 | `-RemoteAddress LIST` | Who the firewall rule admits: `Any`, or a comma-separated list of IPv4 or IPv6 addresses, CIDR ranges and `a-b` ranges. |
+| `-SelfSignedOk` | Accepts `jdvd`'s self-signed certificate on every address the service listens on: it adds `--self-signed-ok` to the service's flags. Without it the installer wants `--tls-cert` in `-JdvdArgs`. |
 | `-JdvdArgs "FLAGS"` | Extra `jdvd` flags, split on spaces. It refuses a quote, a control character, and `--web-dir`, `--agent-path`, `--openh264-path`, `jdvd.exe --display-mode`, `jdvd.exe --foreground` and `jdvd.exe --data-dir`, which the installer sets itself or which choose the mode. `jdvd.exe --lock-on-leave` and the other flags are allowed. |
 
 `uninstall.ps1` takes `-Purge` and `-Yes`. `jdv-setup.exe`, in the program directory, has two commands for operators:
@@ -683,11 +761,12 @@ The parameters of `install.ps1`:
 
 The installer adds one inbound allow rule, `jollydv-tcp-8443-in`, in the group `JollyDV`: TCP, local port 8443, for
 `jdvd.exe` and the `jdvd` service, on every network profile, from the addresses you gave with `-RemoteAddress` (or any
-address). The rule is not limited to one address family, but `jdvd` listens on IPv4 only (`0.0.0.0:8443`), so the
-host is reachable over IPv4 only. A listening service gets no firewall prompt on Windows, so without this rule
-the host would be unreachable. There is no UDP rule. After the install, the installer prints each profile's state and
-a warning if local rules may not take effect (for example, when a Group Policy controls the firewall). The rule is
-only one layer: keep the cloud provider's rules from the first section in place.
+address). The rule is not limited to one address family, but the installer has `jdvd` listen on IPv4 only
+(`--listen 0.0.0.0:8443`), so the host is reachable over IPv4 only unless `-JdvdArgs` holds another `--listen`. A
+listening service gets no firewall prompt on Windows, so without this rule the host would be unreachable. There is no
+UDP rule. After the install, the installer prints each profile's state and a warning if local rules may not take
+effect (for example, when a Group Policy controls the firewall). The rule is only one layer: keep the cloud
+provider's rules from the first section in place.
 
 ### The certificate
 
@@ -708,7 +787,18 @@ spaces or quotes:
 those itself.
 
 **The self-signed fallback.** With no pair given, `jdvd` makes a self-signed pair in the data directory on its first
-start and keeps it. Browsers warn about it, and each user must click through the warning.
+start and keeps it. Browsers warn about it, each user must click through the warning, and the installer wants
+`-SelfSignedOk` for it. The certificate names the computer's NetBIOS name (`COMPUTERNAME`), which can differ from its
+DNS name, `localhost`, and each address given with `--listen` that isn't "every address" (the installer's own
+`0.0.0.0` names none): for a full DNS name, use your own pair.
+
+On Windows `jdvd` never makes that pair again: an upgraded installation keeps the pair it had, and a change of the
+computer's name or of `--listen` doesn't refresh it. To get a new one, stop the service, delete `cert.pem` and
+`key.pem` in `%ProgramData%\JollyDV\tls`, and start the service.
+
+Each start writes the certificate's fingerprint to the log (see "Logs and service recovery"), as
+`certificate sha256` and 64 hexadecimal digits. Before you click through the browser's warning, compare them with
+the SHA-256 fingerprint the browser shows for the certificate, ignoring the case and the separators.
 
 **Automated renewal.** Whichever ACME client you choose, check which port its validation needs, because the installer
 opens only port 8443, and 8443 is not a validation port:
@@ -745,6 +835,11 @@ Extract the newer zip into a new protected directory, as in "Download and check"
 way. A different build upgrades in place: the installer stops the service, replaces the files, sets the service, rule
 and Apps & Features entry again, and starts it. It never deletes and re-creates the service. Options you do not give
 keep their recorded values; `-RemoteAddress Any` resets the address scope. **An upgrade ends every session.**
+
+An upgrade of an installation made by v0.2.0-beta.3 or earlier stops, before any change, until you pass
+`-SelfSignedOk` or give a certificate in `-JdvdArgs`. The installer records the choice with the service's flags, so
+later upgrades keep it. New `-JdvdArgs` replace the recorded flags, that choice among them: pass `-SelfSignedOk`
+again with them, or keep `--tls-cert` in them.
 
 ### Uninstall
 

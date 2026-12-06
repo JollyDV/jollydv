@@ -35,7 +35,8 @@
 #   --file-quota-transfers N  file transfers per session per rolling hour, 1 to 10000 (default: 1000)
 #   --file-quota-gib N      GiB offered per session per rolling hour, 1 to 1024 (default: 16)
 #   --audio on|off          desktop sound to the browser; adds up to 96 kbit/s beside --max-bitrate-bps (default: on)
-#   --webtransport on|off   a second transport over UDP on the same port number (default: off; Linux only)
+#   --webtransport on|off   a second transport over UDP on the same port number (default: off; on is refused:
+#                           the package is built without WebTransport)
 #
 # Example, every IPv4 address with a certbot certificate:
 #   JDVD_OPTS="--listen 0.0.0.0:8443 --tls-cert /etc/letsencrypt/live/example.org/fullchain.pem --tls-key /etc/letsencrypt/live/example.org/privkey.pem"

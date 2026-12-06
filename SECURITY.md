@@ -26,9 +26,9 @@ Out of scope: the host's own configuration (its accounts, PAM modules, policies 
 - On Linux, `jdvd` runs as root: it holds the listener, the TLS keys and the PAM sign-in, and starts one `jdv-agent` per session as the signed-in user.
 - On Windows, `jdvd` is a service running as LocalSystem, and `jdv-agent` runs as SYSTEM in the console session. The Windows host is an unsigned preview: check the zip against the release's `SHA256SUMS`.
 - Sign-in uses the host's local accounts: through PAM on Linux; on Windows, a local account that is a member of the Administrators group. There is no multi-factor authentication.
-- On first start `jdvd` makes a self-signed certificate, so browsers warn until the operator installs their own.
+- On first start `jdvd` makes a self-signed certificate, so browsers warn until the operator installs their own. It serves that certificate beyond loopback only when the operator accepts it (`--self-signed-ok`), and logs its fingerprint.
 - Restarting or upgrading `jdvd` ends every session.
-- WebTransport is off by default, and its security review isn't done yet: turn it on only for testing. The default transport is WebSocket over TLS.
+- WebTransport's security review isn't done yet: the packages and the release builds are made without it, and a build from source with it is for testing only. The transport is WebSocket over TLS.
 - A Windows host shows its console to whoever attaches. Lock on leave is on by default, but a client that leaves at the Ctrl+Alt+Del screen or with a UAC prompt up may leave the console unlocked.
 
 ## Hardening

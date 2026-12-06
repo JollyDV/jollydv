@@ -115,7 +115,8 @@ const HELP: &str = "usage: jdvd [flags]
   --audio on|off          desktop sound to the browser; adds up to 96 kbit/s beside --max-bitrate-bps (default: on)
   --session-worker-path PATH
                           each session's worker (default: jdv-session-worker next to jdvd)
-  --webtransport on|off   a second transport over UDP on the same port number (default: off; Linux only)
+  --webtransport on|off   a second transport over UDP on the same port number (default: off; on: Linux only,
+                          and only in a build with WebTransport)
   --help                  print this and exit
 ";
 
@@ -1917,7 +1918,7 @@ mod tests {
     #[test]
     fn help_lists_webtransport() {
         let line = "\n  --webtransport on|off   a second transport over UDP on the same port number \
-            (default: off; Linux only)\n";
+            (default: off; on: Linux only,\n                          and only in a build with WebTransport)\n";
         assert!(help().contains(line), "{}", help());
     }
 

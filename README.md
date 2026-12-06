@@ -17,7 +17,8 @@ JollyDV is free software under the Apache-2.0 licence. The running server names 
 - Copies and pastes text, both ways, and moves files both ways.
 - Reconnects to the same desktop after a dropped link.
 - Resizes the desktop with the browser window.
-- Offers WebTransport beside WebSocket, off by default and for testing only in this release.
+- Has WebTransport beside WebSocket in its source, for testing only in this release: the packages are built without
+  it.
 - **Windows Server 2025 (preview):** streams the machine's console to Chrome (Edge is expected to work, untested),
   including the logon and lock screens and UAC prompts. It is unsigned, H.264 only and has no sound. See "JollyDV for
   Windows" in the [install guide](docs/INSTALL.md).
@@ -32,8 +33,15 @@ systemctl status jdvd
 sudo jdv status
 ```
 
-Open TCP port 8443 to your users, then browse to `https://<host>:8443/` and sign in with a system account.
-The full steps are in the [install guide](docs/INSTALL.md).
+After the install `jdvd` serves that machine only. To let your users in, set two things in `JDVD_OPTS` in
+`/etc/default/jdvd`: where to listen, and a certificate, or `--self-signed-ok` to accept the self-signed one:
+
+```sh
+JDVD_OPTS="--listen 0.0.0.0:8443 --self-signed-ok"
+```
+
+Restart with `sudo systemctl restart jdvd`, open TCP port 8443 to your users, then browse to `https://<host>:8443/`
+and sign in with a system account. The full steps are in the [install guide](docs/INSTALL.md).
 
 ## Browsers
 
@@ -54,7 +62,9 @@ A certificate for the machine's DNS name is the recommended setup. Get one from 
 with certbot, and pass it to `jdvd` with `--tls-cert` and `--tls-key`.
 
 If you give none, `jdvd` makes a self-signed certificate on its first start. It is the fallback. Browsers warn about
-it until you set a real one. The [install guide](docs/INSTALL.md) has the steps.
+it until you set a real one, and `jdvd` serves it to other machines only with `--self-signed-ok`. It logs the
+certificate's fingerprint, to compare with the one the browser shows. The [install guide](docs/INSTALL.md) has the
+steps.
 
 ## OpenH264
 

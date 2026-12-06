@@ -192,6 +192,9 @@ fn defaults_name_webtransport() {
         .find(|l| l.contains("--webtransport on|off"))
         .expect("jdvd.default lacks --webtransport on|off");
     assert!(line.contains("default: off"), "{line}");
+    // The package's jdvd is built without it.
+    let rest = "(default: off; on is refused:\n#                           the package is built without WebTransport)\n";
+    assert!(defaults.contains(rest), "{line}");
 }
 
 // `jdvd.default` names the two file quotas, with their ranges and defaults.
