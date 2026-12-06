@@ -50,8 +50,15 @@ pub(crate) async fn serve<P, H, F>(
         let ip = incoming.remote_address().ip();
         let validated = incoming.remote_address_validated();
         let decision = {
-            let mut limiter = lock(&sh.router.limiter);
-            decide(validated, ip, &mut limiter, &mut lock(&sh.limits), now())
+            let (mut limiter, trusted) = (lock(&sh.router.limiter), sh.router.trusted.contains(ip));
+            decide(
+                validated,
+                ip,
+                trusted,
+                &mut limiter,
+                &mut lock(&sh.limits),
+                now(),
+            )
         };
         let (id, evicted) = match decision {
             Decision::Retry => {
