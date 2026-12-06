@@ -308,11 +308,11 @@ jobs:
   # refusals (no -RemoteAddress, no certificate) with the machine left as it was. Three jobs, as release.yml makes its
   # zip: the binaries on Windows, the zip on Linux by the same build-zip.sh, then the test on Windows from that zip,
   # extracted into a directory protected as docs/INSTALL.md says. The test is #[ignore]d, so `msvc` lists it as
-  # ignored; here it runs with --ignored. On a dispatch with job roundtrip, a push to develop and a pull request; it is
-  # not a required check. The display driver's part (JDV_SETUP_ROUNDTRIP_VDD) stays off.
+  # ignored; here it runs with --ignored. On a dispatch with job roundtrip and a push to the default branch; it is not
+  # a required check. The display driver's part (JDV_SETUP_ROUNDTRIP_VDD) stays off.
   roundtrip-bin:
     name: roundtrip-bin
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop') || inputs.job == 'roundtrip'
+    if: (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || inputs.job == 'roundtrip'
     runs-on: windows-2025
     timeout-minutes: 60
     env:
