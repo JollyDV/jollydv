@@ -1,7 +1,8 @@
 //! The Windows round trip on a hosted CI runner: install, upgrade, uninstall and the refusals, on a real machine.
 //!
-//! It runs only when `JDV_SETUP_ROUNDTRIP=1` and `JDV_SETUP_SOURCE` names an extracted release zip, elevated; else it
-//! prints `skipped: JDV_SETUP_ROUNDTRIP unset` and passes. It drives the built `jdv-setup` and reads the machine with
+//! It is `#[ignore]`d, so a plain `cargo test` lists it as ignored, never as passed: windows.yml's job `roundtrip` runs
+//! it with `--ignored`. Even then it runs only when `JDV_SETUP_ROUNDTRIP=1` and `JDV_SETUP_SOURCE` names an extracted
+//! release zip, elevated; else it prints `skipped: JDV_SETUP_ROUNDTRIP unset` and passes. It drives the built `jdv-setup` and reads the machine with
 //! Windows' own tools, each by its absolute System32 path. What it makes outside the two directories is under
 //! `std::env::temp_dir()`, removed on drop. The steps share one machine, so they run in order in one test.
 #![cfg(windows)]
@@ -311,6 +312,7 @@ fn round_trip(source: &Path, run: usize) {
 }
 
 #[test]
+#[ignore = "runner: installs a service and a firewall rule; windows.yml's job `roundtrip` runs it"]
 #[rustfmt::skip]
 fn the_windows_round_trip() {
     if std::env::var("JDV_SETUP_ROUNDTRIP").as_deref() != Ok("1") { println!("skipped: JDV_SETUP_ROUNDTRIP unset"); return; }
