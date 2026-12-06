@@ -385,6 +385,66 @@ fn all_runs_the_four_scenarios_in_turn_and_stops_at_the_first_failed_purge() {
     assert_eq!(log, route("both", &d) + &route("jollydv-first", &d));
 }
 
+/// `from-release`: OLD is a released jollydv, so jollydv's question is preseeded (No), and NEW goes in alone by apt,
+/// as a user upgrades. Every check but the TLS pair's is reported, `listen` last, and nothing is purged.
+#[test]
+fn from_release_installs_the_released_jollydv_then_new_alone_and_reports_its_checks() {
+    let t = TempDir::new();
+    fakes(&t, "");
+    let d = fs::canonicalize(t.path()).unwrap().display().to_string();
+    let (stdout, log, code) = run(&t, "", "main OLD NEW TRANS DATA from-release");
+    assert_eq!(code, Some(0), "{stdout}");
+    let want = format!(
+        "debconf-set-selections \njollydv jollydv/openh264 boolean false\napt-get update -q\n\
+         apt-get install -y -q {d}/OLD\napt-get install -y -q -o Dpkg::Options::=--force-confold {d}/NEW\n"
+    );
+    assert_eq!(log, want);
+    let at = |check: &str| stdout.find(&format!("UPGRADE from-release {check} PASS"));
+    let order = [
+        "upgrade",
+        "restarted",
+        "1-packages",
+        "2-admin-changes",
+        "3-answer",
+        "4-codec",
+        "5-enablement",
+        "6-listen",
+        "allow-group",
+        "7-sign-in",
+        "listen",
+    ];
+    for pair in order.windows(2) {
+        assert!(
+            at(pair[0]).is_some() && at(pair[0]) < at(pair[1]),
+            "{pair:?}: {stdout}"
+        );
+    }
+    assert!(
+        !stdout.contains(" tls ") && !stdout.contains("purge"),
+        "{stdout}"
+    );
+}
+
+/// In `from-release` only jollydv is installed, at NEW's version; the other scenarios want the transitional jdv too.
+#[test]
+fn the_packages_check_wants_jollydv_alone_in_from_release() {
+    for (scenario, want) in [("from-release", "jollydv"), ("alone", "jollydv jdv")] {
+        let t = TempDir::new();
+        fakes(&t, "");
+        fake_tool(&t, "dpkg-deb", "echo 1.2");
+        fake_tool(&t, "dpkg-query", "printf 'ii 1.2'");
+        let body = format!("scenario={scenario} new=NEW\ncheck_packages; echo \"$?:$why\"");
+        let (stdout, log, _) = run(&t, "check_packages", &body);
+        assert_eq!(stdout, "0:\n", "{scenario}: {log}");
+        let got: Vec<&str> = log
+            .lines()
+            .filter(|l| l.starts_with("dpkg-query"))
+            .map(|l| l.rsplit(' ').next().unwrap())
+            .collect();
+        assert_eq!(got.join(" "), want, "{scenario}: {log}");
+    }
+}
+
 /// By default apt-get runs dpkg on a pty and copies everything the maintainer
 /// scripts print, stderr included, to its own stdout. This fake apt-get does the same, unless it is given
 /// `-o Dpkg::Use-Pty=0`, when the postinst's stderr is apt-get's stderr.

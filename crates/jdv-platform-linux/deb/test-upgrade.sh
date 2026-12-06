@@ -1,17 +1,19 @@
 #!/bin/bash
 # test-upgrade.sh OLD NEW TRANS DATA SCENARIO: the upgrade test from jdv to jollydv, run as root
 # in the systemd container that run-upgrade-test.sh starts, with NEW's dependencies installed. OLD is a `jdv`
-# package from v0.1.0's packaging, NEW the `jollydv` package, TRANS the transitional `jdv`. DATA holds copies of
+# package from v0.1.0's packaging, NEW the `jollydv` package, TRANS the transitional `jdv`. In `from-release` OLD is
+# instead the `jollydv` package of the newest earlier release, and TRANS goes unused. DATA holds copies of
 # the crate's data files (jdv-dummy.conf). From a clean machine it installs OLD, makes the admin's three changes,
 # upgrades by SCENARIO's route, runs the checks and the two purges, prints
 # `UPGRADE <scenario> <check> PASS|FAIL <why>` for each, and exits 1 on any FAIL (2 on a usage error).
 # A failed setup step stops the run: nothing after it could pass. Scenarios: both, jollydv-first,
-# transitional-first, alone, or all (the four in turn, stopping at the first failed purge, since the next would
-# start dirty). Sourced (by deb_upgrade.rs), it only defines its functions.
+# transitional-first, alone, all (the four in turn, stopping at the first failed purge, since the next would
+# start dirty), or from-release, which purges nothing. Sourced (by deb_upgrade.rs), it only defines its functions.
 set -uo pipefail
 
 usage() {
-    echo "usage: $0 OLD NEW TRANS DATA SCENARIO (SCENARIO: both, jollydv-first, transitional-first, alone, all)" >&2
+    echo "usage: $0 OLD NEW TRANS DATA SCENARIO (SCENARIO: both, jollydv-first, transitional-first, alone, all," \
+        "from-release)" >&2
     exit 2
 }
 
@@ -65,8 +67,11 @@ must() {
     [ "$r" = 0 ] || finish
 }
 
+# OLD's question: jollydv's in from-release, else jdv's.
 preseed() {
-    echo "jdv jdv/openh264 boolean $1" | debconf-set-selections
+    local p=jdv
+    [ "$scenario" != from-release ] || p=jollydv
+    echo "$p $p/openh264 boolean $1" | debconf-set-selections
 }
 
 main_pid() {
@@ -117,8 +122,9 @@ admin_changes() {
     codec0=$(codec_stat)
     pid0=$(main_pid)
     [ "$pid0" != 0 ] || fail "jdvd has no main PID" || return
-    # A user that signed in before the upgrade, for the allow-group check.
-    sign_in
+    # A user that signed in before the upgrade, for the allow-group check. Not in from-release: a release that has
+    # jdv-users already refuses the user, and check_allow_group makes it.
+    [ "$scenario" = from-release ] || sign_in
 }
 
 # A sign-in as a throwaway user, as test-install.sh's check_login does. It only gets a token: no session (see live_session).
@@ -309,7 +315,7 @@ check_warning() {
     grep -qF "removed rather than upgraded" <<<"$apt_err" || fail "the removal warning isn't on apt-get's stderr"
 }
 
-# `alone`: the old prerm stopped jdvd and jollydv's postinst started it again.
+# `alone`: the old prerm stopped jdvd and jollydv's postinst started it again. `from-release`: postinst restarted it.
 check_restarted() {
     local pid
     pid=$(main_pid)
@@ -324,11 +330,12 @@ check_stays_stopped() {
     ! systemctl is-active --quiet "$unit" || fail "the upgrade started $unit"
 }
 
-# Check 1: both packages installed, at NEW's version.
+# Check 1: both packages installed, at NEW's version; in from-release, jollydv alone.
 check_packages() {
-    local want got p
+    local want got p pkgs=(jollydv jdv)
+    [ "$scenario" != from-release ] || pkgs=(jollydv)
     want=$(dpkg-deb -f "$new" Version) || fail "dpkg-deb -f NEW Version failed" || return
-    for p in jollydv jdv; do
+    for p in "${pkgs[@]}"; do
         got=$(dpkg-query -W -f '${db:Status-Abbrev}${Version}' "$p" 2>/dev/null)
         [ "$got" = "ii $want" ] || fail "$p is '${got:-unknown}', not 'ii $want'" || return
     done
@@ -462,7 +469,7 @@ check_purge_jollydv() {
     rm -rf /etc/jdv || fail "rm -rf /etc/jdv failed"
 }
 
-# Checks 1 to 7 and the TLS check, in every scenario.
+# Checks 1 to 7 and the TLS check, in every scenario but from-release's TLS check.
 after_checks() {
     check_packages
     report 1-packages $?
@@ -483,8 +490,12 @@ after_checks() {
     fi
     sign_in
     report 7-sign-in $?
-    check_tls
-    report tls $?
+    # Not from a release: from one that kept no `names` file beside the TLS pair (0.2.0-beta.3 and earlier), the
+    # first start makes a new pair.
+    if [ "$scenario" != from-release ]; then
+        check_tls
+        report tls $?
+    fi
 }
 
 # The `listen` check, once the upgraded jdvd runs (in `both`, after the held restart is made), then the two purges;
@@ -557,11 +568,24 @@ scenario_alone() {
     purges
 }
 
+# The upgrade a user makes today: from the newest earlier release, NEW alone by apt, as docs/INSTALL.md says, with
+# no session live; then the `listen` check, and no purge (the other scenarios purge).
+scenario_from_release() {
+    must install-old install_old false
+    must setup admin_changes
+    must upgrade apt_upgrade "$new"
+    check_restarted
+    report restarted $?
+    after_checks
+    check_loopback
+    report listen $?
+}
+
 main() {
     local s
     [ $# -eq 5 ] || usage
     case $5 in
-    both | jollydv-first | transitional-first | alone | all) ;;
+    both | jollydv-first | transitional-first | alone | all | from-release) ;;
     *)
         echo "test-upgrade: unknown scenario $5" >&2
         usage

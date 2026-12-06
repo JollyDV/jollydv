@@ -79,7 +79,7 @@ over the whole tree, which finds account IDs, IP addresses, e-mail addresses and
 | Workflow | What it does |
 |---|---|
 | `ci` | The aggregate check, `ci`: the jobs for the areas a change touches, and a nightly run of every area. |
-| `package` | Builds and lints the `.deb`, installs it in a container, then runs an upgrade test through the transitional package. |
+| `package` | Builds and lints the `.deb`, installs it in a container, then tests the upgrade from the newest earlier release, and from v0.1.0 through the transitional package where the repository has that tag. |
 | `fuzz` | Fuzzes the protocol, only when `crates/jdv-proto/` changes. |
 | `windows` | The Windows build with the MSVC toolchain, on a pinned `windows-2025` runner, and the installer's round trip: a zip packed as a release packs it, installed, upgraded and uninstalled on the runner. |
 | `release` | Builds the release assets from a version tag, and checks the version and the tag. |
