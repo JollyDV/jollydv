@@ -34,9 +34,11 @@ endian:
 **On WebTransport** (ADR-001 A4; a Linux host with `jdvd --webtransport on`, off by default; a Windows host is
 WebSocket only in v0.2.0):
 - **Session.** A WebTransport session is an HTTP/3 extended CONNECT to `https://<host>:<port>/wt` over QUIC, on the
-  UDP port with the TCP listener's number. jdvd accepts it only when the path is exactly `/wt` with no query (else
-  404) and `Origin` is present and equals `https://<authority>` (else 403), the WebSocket upgrade's rule. One QUIC
-  connection carries one session; jdvd serves the first and no other. ALPN is `h3`, TLS 1.3 only, no early data.
+  UDP port with the TCP listener's number: jdvd opens one UDP socket per listen address (`--listen`), on that
+  address and its port, so WebTransport is reachable exactly where the TCP listener is and nowhere else. jdvd
+  accepts a session only when the path is exactly `/wt` with no query (else 404) and `Origin` is present and equals
+  `https://<authority>` (else 403), the WebSocket upgrade's rule. One QUIC connection carries one session; jdvd
+  serves the first and no other. ALPN is `h3`, TLS 1.3 only, no early data.
 - **Streams.** At most five WebTransport streams exist per session:
   - **the live stream**, the first bidirectional stream the client opens, carries channels 0 to 3 in both
     directions and channel 7 from the server, in the order a WebSocket would carry them;
