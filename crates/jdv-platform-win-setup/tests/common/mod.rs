@@ -224,7 +224,7 @@ impl Machine {
             }
             Step::UpdateRule { scope } => self.rule.as_mut().ok_or_else(|| refuse("the rule", "not found"))?.scope = scope.clone(),
             Step::RemoveRule => gone(self.rule.take().is_some(), "the rule")?,
-            Step::WriteUninstallKey { version, install_dir } => self.uninstall_key = Some((version.clone(), install_dir.clone())),
+            Step::WriteUninstallKey { version, install_dir, .. } => self.uninstall_key = Some((version.clone(), install_dir.clone())),
             Step::DeleteUninstallKey => gone(self.uninstall_key.take().is_some(), "the Uninstall key")?,
             Step::DeleteAtRestart { path } => self.at_restart.push(path.clone()),
             // The kept marker: nothing when the data directory is gone; a plain file replaced, anything else refused.
@@ -404,7 +404,7 @@ impl System for Fake {
     fn add_rule(&mut self, program: &str, scope: &Scope) -> SysResult<()> { self.apply(Step::AddRule { program: program.into(), scope: scope.clone() }, "") }
     fn update_rule(&mut self, scope: &Scope) -> SysResult<()> { self.apply(Step::UpdateRule { scope: scope.clone() }, "") }
     fn remove_rule(&mut self) -> SysResult<()> { self.apply(Step::RemoveRule, "") }
-    fn write_uninstall_key(&mut self, version: &str, install_dir: &str) -> SysResult<()> { self.apply(Step::WriteUninstallKey { version: version.into(), install_dir: install_dir.into() }, "") }
+    fn write_uninstall_key(&mut self, version: &str, commit: &str, install_dir: &str) -> SysResult<()> { self.apply(Step::WriteUninstallKey { version: version.into(), commit: commit.into(), install_dir: install_dir.into() }, "") }
     fn delete_uninstall_key(&mut self) -> SysResult<()> { self.apply(Step::DeleteUninstallKey, "") }
     fn delete_manifest(&mut self, path: &str) -> SysResult<()> { self.apply(Step::DeleteManifest { path: path.into() }, "") }
     fn delete_at_restart(&mut self, path: &str) -> SysResult<()> { self.apply(Step::DeleteAtRestart { path: path.into() }, "") }

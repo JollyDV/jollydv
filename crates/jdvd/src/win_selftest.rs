@@ -34,8 +34,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use jdv_platform_win::lock_confirm::{Confirm, READ, State};
 use jdv_platform_win::lock_plan::{self, Console, In, LockState, Owed, cad_required};
+use jdv_platform_win::probe::{Code, Failure};
 use jdv_platform_win::sas_plan::{Availability, Plan, Policy, decide};
-use jdv_platform_win::scm::{Entry, NEVER_STARTED, Op, RUNNING, SPECIFIC_ERROR, STOPPED, TEMP};
+use jdv_platform_win::scm::{
+    DOES_NOT_EXIST, Entry, NEVER_STARTED, Op, RUNNING, SPECIFIC_ERROR, STOPPED, TEMP,
+};
 use jdv_platform_win::selftest::{Line, Report, Verdict};
 use jdv_proto::control::SasOutcome;
 use jdv_proto::frame::{HEADER_LEN, Header};
@@ -500,16 +503,22 @@ fn badflag(host: &dyn Host, unit: Duration, _: &Kills) -> Checked {
     let (took, entry) = failed?;
     removed.map_err(why("delete"))?;
     // A delete only marks the entry; the manager drops it when the last handle closes. Polled four times a
-    // second for 20 s until the query fails.
+    // second for 20 s until the query fails with 1060: any other error leaves the delete unproven.
     let began = Instant::now();
-    while host.service(TEMP).is_ok() {
-        if began.elapsed() > unit * 20 {
-            return Err(format!(
-                "{TEMP} is still there after its delete (exit {:?})",
-                entry.exit
-            ));
+    loop {
+        match host.service(TEMP) {
+            Ok(_) if began.elapsed() > unit * 20 => {
+                return Err(format!(
+                    "{TEMP} is still there after its delete (exit {:?})",
+                    entry.exit
+                ));
+            }
+            Ok(_) => std::thread::sleep(unit / 4),
+            Err(e) if Failure::from_io("OpenServiceW", &e).code == Code::Win32(DOES_NOT_EXIST) => {
+                break;
+            }
+            Err(e) => return Err(format!("the query of {TEMP} after its delete: {e}")),
         }
-        std::thread::sleep(unit / 4);
     }
     let took = took.as_millis();
     match entry.exit {
@@ -1504,7 +1513,6 @@ pub fn main(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jdv_platform_win::probe::{Code, Failure};
     use jdv_platform_win::sas::Sas;
     use jdv_platform_win::sas_policy::{Call as Op2, Fake as PolicyFake};
     use jdv_platform_win::scm::allowed;
@@ -1525,6 +1533,8 @@ mod tests {
         SlowStop,
         /// A deleted [`TEMP`] entry is still seen by this many queries.
         Lingers(u32),
+        /// A query of a deleted [`TEMP`] entry fails with this Win32 code in place of 1060.
+        Unreadable(u32),
         /// The relayed agent prints its script, then nothing more and no end-of-file until its kill.
         Silent(&'static str),
     }
@@ -1722,7 +1732,14 @@ mod tests {
                     exit: (SPECIFIC_ERROR, 1),
                 });
             }
-            let (state, exit) = *entries.get(name).ok_or(io::ErrorKind::NotFound)?;
+            // As the manager answers for a missing entry: `OpenServiceW`'s 1060, or the fault's code.
+            let code = match self.1 {
+                Fault::Unreadable(code) if name == TEMP => code,
+                _ => DOES_NOT_EXIST,
+            };
+            let (call, code) = ("OpenServiceW", Code::Win32(code));
+            let missing = || io::Error::other(Failure { call, code });
+            let (state, exit) = *entries.get(name).ok_or_else(missing)?;
             let account = "LocalSystem".to_owned();
             Ok(Entry {
                 account,
@@ -2072,6 +2089,15 @@ mod tests {
         assert_eq!(verdicts, failing(&[at("service-badflag")]), "{lines:#?}");
         let gone = "SELFTEST service-badflag FAIL jdvd-selftest is still there after its delete (exit (1066, 1))";
         assert_eq!(lines[at("service-badflag")], gone, "{lines:#?}");
+    }
+
+    #[test]
+    fn a_deleted_entry_that_cannot_be_read_fails_with_the_code() {
+        let (lines, verdicts) = ran(Fault::Unreadable(5));
+        assert_eq!(verdicts, failing(&[at("service-badflag")]), "{lines:#?}");
+        let unread = "SELFTEST service-badflag FAIL the query of jdvd-selftest after its delete: \
+                      OpenServiceW ERROR_ACCESS_DENIED (0x00000005)";
+        assert_eq!(lines[at("service-badflag")], unread, "{lines:#?}");
     }
 
     #[test]

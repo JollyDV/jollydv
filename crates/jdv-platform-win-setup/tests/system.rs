@@ -32,7 +32,7 @@ fn one_of_each(src: &str, dir: &str) -> Vec<Step> {
         Step::AddRule { program: p("jdvd.exe"), scope: Scope::Any },
         Step::UpdateRule { scope },
         Step::RemoveRule,
-        Step::WriteUninstallKey { version: "0.2.0".into(), install_dir: dir.into() },
+        Step::WriteUninstallKey { version: "0.2.0".into(), commit: "abc1234".into(), install_dir: dir.into() },
         Step::DeleteUninstallKey,
         Step::DeleteManifest { path: p("setup-manifest.txt") },
         Step::DeleteAtRestart { path: format!(r"{src}\jdv-setup.exe") },

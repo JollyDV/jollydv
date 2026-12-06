@@ -82,15 +82,37 @@ fn the_final_release_upgrades_a_pre_release() {
     let s = steps(beta, &opts("0.2.0"));
     assert_eq!(s[0], Step::StopService);
     assert!(s.contains(&Step::WriteFile { from: at(SRC, "jdvd.exe"), to: at(DIR, "jdvd.exe") }), "{s:?}");
-    assert!(s.contains(&Step::WriteUninstallKey { version: "0.2.0".into(), install_dir: DIR.into() }));
+    assert!(s.contains(&Step::WriteUninstallKey { version: "0.2.0".into(), commit: "abc1234".into(), install_dir: DIR.into() }));
     assert_eq!(s.last(), Some(&Step::StartService));
     let again = steps(machine_at("0.2.0-beta.1"), &opts("0.2.0-beta.1"));
     assert!(!again.iter().any(|s| matches!(s, Step::WriteFile { .. })), "{again:?}");
 }
 
+/// Dev builds share a version: a build of another commit, `unknown` among them, writes the files again and
+/// records its commit; the same commit again changes nothing (#13).
+#[test]
+#[rustfmt::skip]
+fn another_commit_of_the_same_version_upgrades_and_the_same_commit_changes_nothing() {
+    for commit in ["def5678", "unknown"] {
+        let o = Options { commit: commit.into(), ..opts("0.1.0") };
+        let mut m = machine(off());
+        m.ship_vdd(SRC);
+        let mut f = Fake::new(m);
+        let obs = plan::observe(&mut f, SRC).expect("observe");
+        let mut manifest = obs.manifest.clone().expect("a manifest");
+        let s = plan::upgrade(&obs, &manifest, &o).expect("a plan");
+        assert!(s.contains(&Step::WriteFile { from: at(SRC, "jdvd.exe"), to: at(DIR, "jdvd.exe") }), "{s:?}");
+        assert!(s.contains(&Step::DeleteFile { path: at(DIR, OLD) }), "{s:?}");
+        assert_eq!(plan::run(&s, &mut f, &mut manifest), Outcome::Done);
+        assert!(manifest.records.contains(&Record::Build { version: "0.1.0".into(), commit: commit.into() }), "{:?}", manifest.records);
+        assert_eq!(steps(f.machine, &o), Vec::new());
+    }
+    assert_eq!(steps(machine(off()), &opts("0.1.0")), Vec::new());
+}
+
 #[rustfmt::skip]
 fn opts(version: &str) -> Options {
-    Options { source: SRC.into(), version: version.into(), openh264: false, remote_address: None, jdvd_args: None, vdd_trust: None, self_signed_ok: true }
+    Options { source: SRC.into(), version: version.into(), commit: "abc1234".into(), openh264: false, remote_address: None, jdvd_args: None, vdd_trust: None, self_signed_ok: true }
 }
 
 /// Observes the fake machine, then plans an upgrade from its manifest; the fake is returned to show no step ran.
@@ -122,7 +144,7 @@ fn an_upgrade_keeps_the_service_stops_first_and_deletes_a_file_the_new_build_lac
     assert!(s.contains(&Step::SetDirAccess { path: DIR.into(), access: DirAccess::Install }));
     assert!(s.contains(&Step::SetDirAccess { path: DATA.into(), access: DirAccess::Data }));
     assert!(!s.iter().any(|s| matches!(s, Step::CreateDir { .. })), "every directory is recorded: {s:?}");
-    assert!(s.contains(&Step::WriteUninstallKey { version: "0.2.0".into(), install_dir: DIR.into() }));
+    assert!(s.contains(&Step::WriteUninstallKey { version: "0.2.0".into(), commit: "abc1234".into(), install_dir: DIR.into() }));
     assert_eq!(s.last(), Some(&Step::StartService));
 }
 
@@ -390,7 +412,7 @@ mod virtual_display {
         let driver = [Step::CreateVddDir, Step::WriteVddSettings { from: installed("vdd_settings.xml") }, Step::CreateVddDevice { inf: installed("MttVDD.inf") }, Step::InstallVddPackage { inf: installed("MttVDD.inf") }];
         let removal = [Step::StopService, Step::RemoveVddDevice { instance_id: DEVICE.into() }, Step::DeleteVddPackage { name: "oem0.inf".into() }, Step::RemoveVddSettings];
         let tail = |mode| [Step::ReconfigureService { command_line: line(mode) }, Step::SetServiceSid, Step::UpdateRule { scope: Scope::List(vec![SCOPE.into()]) },
-                           Step::WriteUninstallKey { version: "0.1.0".into(), install_dir: DIR.into() }, Step::StartService];
+                           Step::WriteUninstallKey { version: "0.1.0".into(), commit: "abc1234".into(), install_dir: DIR.into() }, Step::StartService];
         let core = |s: &[Step]| s.iter().filter(|s| !matches!(s, Step::SetDirAccess { .. })).cloned().collect::<Vec<_>>();
         // Off to `trust`: the trust and driver steps with the service stopped, and the mode on the command line.
         let (on, s, records, outcome) = ran(shipped(), &choice("0.1.0", Some(true)), &[], &[]);

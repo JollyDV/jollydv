@@ -246,9 +246,10 @@ pub enum Step {
     UpdateRule { scope: Scope },
     /// Remove the rule by its name.
     RemoveRule,
-    /// Write or update the Uninstall key.
+    /// Write or update the Uninstall key, which shows the version; the manifest records the version and the commit.
     WriteUninstallKey {
         version: String,
+        commit: String,
         install_dir: String,
     },
     /// Delete the Uninstall key.
@@ -496,7 +497,7 @@ impl fmt::Display for Step {
             }
             Self::UpdateRule { scope } => format!("set firewall rule {RULE_NAME}'s remote addresses to {}", scope_text(scope)),
             Self::RemoveRule => format!("remove firewall rule {RULE_NAME}"),
-            Self::WriteUninstallKey { version, install_dir } => format!("write Uninstall key {UNINSTALL_KEY_NAME}: {version} in {install_dir}"),
+            Self::WriteUninstallKey { version, install_dir, .. } => format!("write Uninstall key {UNINSTALL_KEY_NAME}: {version} in {install_dir}"),
             Self::DeleteUninstallKey => format!("delete the Uninstall key {UNINSTALL_KEY_NAME}"),
             Self::DeleteManifest { path } => format!("delete the manifest {path}"),
             Self::DeleteAtRestart { path } => format!("delete {path} at the next restart"),
@@ -629,7 +630,13 @@ pub trait System {
     fn add_rule(&mut self, program: &str, scope: &Scope) -> SysResult<()>;
     fn update_rule(&mut self, scope: &Scope) -> SysResult<()>;
     fn remove_rule(&mut self) -> SysResult<()>;
-    fn write_uninstall_key(&mut self, version: &str, install_dir: &str) -> SysResult<()>;
+    /// The key shows `version`; `commit` is the build the manifest records with it.
+    fn write_uninstall_key(
+        &mut self,
+        version: &str,
+        commit: &str,
+        install_dir: &str,
+    ) -> SysResult<()>;
     fn delete_uninstall_key(&mut self) -> SysResult<()>;
     fn delete_manifest(&mut self, path: &str) -> SysResult<()>;
     fn delete_at_restart(&mut self, path: &str) -> SysResult<()>;

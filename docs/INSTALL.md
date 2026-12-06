@@ -954,9 +954,9 @@ The `jdv` names change with the package rename to `jollydv`, which will say so i
 ### Upgrade
 
 Extract the newer zip into a new protected directory, as in "Download and check", and run its `install.ps1` the same
-way. A different build upgrades in place: the installer stops the service, replaces the files, sets the service, rule
-and Apps & Features entry again, and starts it. It never deletes and re-creates the service. Options you do not give
-keep their recorded values. **An upgrade ends every session.**
+way. A different build, by version or by commit, upgrades in place: the installer stops the service, replaces the
+files, sets the service, rule and Apps & Features entry again, and starts it. It never deletes and re-creates the
+service. Options you do not give keep their recorded values. **An upgrade ends every session.**
 
 The upgrade keeps the firewall rule's scope and prints it, as `firewall: TCP 8443 from` and the addresses. An
 installation made without `-RemoteAddress` by v0.2.0-beta.3 or earlier recorded `Any`, and the upgrade keeps that
