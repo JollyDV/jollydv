@@ -270,6 +270,19 @@ fn a_recorded_scope_is_kept_unless_given_and_any_resets_it() {
     let o = Options { remote_address: Some("Any".into()), ..opts("0.1.0") };
     let s = steps(machine(off()), &o);
     assert!(s.contains(&Step::UpdateRule { scope: Scope::Any }), "{s:?}");
+    // A manifest that records no scope: the upgrade and the reconfigure want one, as a first install does.
+    let unscoped = || {
+        let (mut m, manifest) = (machine(off()), at(DIR, "setup-manifest.txt"));
+        let text = m.file_text(&manifest).expect("a manifest").replace(&format!("remote-address\t{SCOPE}\n"), "");
+        m.file(&manifest, &text, admin_only());
+        m
+    };
+    for version in ["0.2.0", "0.1.0"] {
+        let (f, result) = plan_on(unscoped(), &opts(version));
+        assert!(f.steps().is_empty() && result == Err(Refusal::Args(ArgsError::NoScope)), "{result:?}");
+        let s = steps(unscoped(), &Options { remote_address: Some(SCOPE.into()), ..opts(version) });
+        assert!(s.contains(&kept), "{s:?}");
+    }
 }
 
 #[test]

@@ -2,8 +2,9 @@
 //! required line, each banned word and each argument list the scripts can build are checked here, the lists
 //! through the command parser. The scripts run on the round trip's hosted runner.
 
+use jdv_platform_win_setup::args::{self, Scope};
 use jdv_platform_win_setup::cli::{Command, parse};
-use jdv_platform_win_setup::plan::MANIFEST_NAME;
+use jdv_platform_win_setup::plan::{self, MANIFEST_NAME};
 
 const INSTALL: &str = include_str!("../package/install.ps1");
 const UNINSTALL: &str = include_str!("../package/uninstall.ps1");
@@ -202,6 +203,60 @@ fn each_switch_maps_to_its_flag() {
     assert_eq!(lists(INSTALL).1.last(), Some(&switch("$Yes", "--yes")));
     let uninstall = [switch("$Purge", "--purge"), switch("$Yes", "--yes")];
     assert_eq!(lists(UNINSTALL).1, uninstall);
+}
+
+/// `-RemoteAddress LIST|Any` leads the usage line, which says a fresh install needs it. The value reaches the parser
+/// as written, `Any` or a list; `jdv-setup` prints the rule's scope, and the script lets its output through and
+/// adds nothing after it.
+#[test]
+fn remote_address_is_required_in_the_usage_line_and_the_scope_is_printed() {
+    let header: Vec<&str> = INSTALL.lines().take_while(|l| l.starts_with('#')).collect();
+    let header = header.join(" ").replace(" # ", " ");
+    assert!(
+        header.contains(r".\install.ps1 -RemoteAddress LIST|Any [-OpenH264 Yes|No]"),
+        "{header}"
+    );
+    assert!(
+        header.contains("-RemoteAddress is required for a fresh install"),
+        "{header}"
+    );
+    assert!(INSTALL.contains("$remote = $RemoteAddress -join ','"));
+    assert!(INSTALL.contains("if ($remote) { $setupArgs += @('--remote-address', $remote) }"));
+    // Two of the IPv4 documentation ranges.
+    let net = |a: u8, b: u8, c: u8| [a, b, c, 0].map(|n| n.to_string()).join(".") + "/24";
+    let (one, two) = (net(198, 51, 100), net(203, 0, 113));
+    let list = format!("{one},{two}");
+    for (value, want) in [
+        ("Any", Scope::Any),
+        (&*list, Scope::List(vec![one.clone(), two.clone()])),
+    ] {
+        let argv = ["install", "--source", "x", "--remote-address", value].map(str::to_owned);
+        let Ok(Command::Install {
+            remote_address: Some(given),
+            ..
+        }) = parse(argv)
+        else {
+            panic!("{value}")
+        };
+        assert_eq!(given, value);
+        let scope = args::parse_scope(&given).expect(value);
+        assert_eq!(scope, want);
+        assert_eq!(
+            plan::scope_line(&scope),
+            format!("firewall: TCP 8443 from {value}")
+        );
+    }
+    // After `jdv-setup`, whose output isn't captured, the script only passes its exit code on.
+    let after: Vec<&str> = INSTALL
+        .lines()
+        .skip_while(|l| !l.starts_with("try { & $setup @setupArgs }"))
+        .skip(1)
+        .collect();
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert!(
+        after[0].starts_with("if ($null -eq $LASTEXITCODE)") && after[1] == "exit $LASTEXITCODE",
+        "{after:?}"
+    );
 }
 
 /// `-SelfSignedOk` is listed in the header and reaches `jdv-setup` as `--self-signed-ok`; a list without it is

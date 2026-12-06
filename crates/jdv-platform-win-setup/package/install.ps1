@@ -1,7 +1,9 @@
 #Requires -RunAsAdministrator
-# JollyDV for Windows: .\install.ps1 [-OpenH264 Yes|No] [-VirtualDisplay Trust|Off] [-RemoteAddress LIST]
-# [-JdvdArgs STRING] [-SelfSignedOk] [-Yes]. Every decision is jdv-setup.exe's; this checks
-# what only PowerShell can see.
+# JollyDV for Windows: .\install.ps1 -RemoteAddress LIST|Any [-OpenH264 Yes|No] [-VirtualDisplay Trust|Off]
+# [-JdvdArgs STRING] [-SelfSignedOk] [-Yes]. -RemoteAddress is required for a fresh install: who the firewall rule
+# admits, a list of addresses and ranges, or Any for every address. An upgrade keeps the recorded one. The last
+# lines of jdv-setup.exe's output give the rule's scope. Every decision is jdv-setup.exe's; this checks what only
+# PowerShell can see.
 [CmdletBinding()]
 param(
     [ValidateSet('Yes', 'No')] [string] $OpenH264,

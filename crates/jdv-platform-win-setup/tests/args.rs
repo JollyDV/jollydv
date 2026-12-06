@@ -176,6 +176,17 @@ fn any_in_any_case_is_any() {
     }
 }
 
+/// The refusal of a scope that isn't given names the switch and says what `Any` allows.
+#[test]
+fn a_missing_scope_names_the_switch_and_any() {
+    let text = ArgsError::NoScope.to_string();
+    assert!(text.starts_with("no -RemoteAddress: "), "{text}");
+    assert!(
+        text.contains("Any") && text.contains("every address"),
+        "{text}"
+    );
+}
+
 #[test]
 fn a_mixed_ipv4_and_ipv6_list_is_accepted() {
     let s = "192.0.2.1,198.51.100.0/24,3fff::1,3fff::/32,192.0.2.10-192.0.2.20,3fff::1-3fff::ff";
@@ -272,7 +283,17 @@ fn any_is_a_star_or_both_default_routes() {
     assert_eq!(args::scope_from("*"), Scope::Any);
     for s in ["0.0.0.0/0,::/0", "::/0, 198.51.100.0/24, 0.0.0.0/0"] {
         assert_eq!(args::scope_from(s), Scope::Any, "{s}");
-        assert_eq!(args::parse_scope(s).unwrap(), Scope::Any, "{s}");
+        // What the firewall reports as every address isn't a way to ask for it: the word `Any` is the only one.
+        let err = args::parse_scope(s).unwrap_err();
+        assert!(
+            matches!(&err, ArgsError::Scope { item, .. } if item == s),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string()
+                .ends_with("allows every address: write Any for that"),
+            "{err}"
+        );
     }
     assert_eq!(
         args::scope_from("0.0.0.0/0"),

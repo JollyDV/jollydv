@@ -13,6 +13,9 @@ All notable changes to JollyDV are listed here. To install it, see
   self-signed certificate, so browsers warn once more.
 - **Windows: an upgrade asks for `-SelfSignedOk` or a certificate.** The installer stops, before any change, until
   you pass `-SelfSignedOk` or give `--tls-cert` in `-JdvdArgs`.
+- **Windows: a fresh install needs `-RemoteAddress`**, the addresses the firewall rule admits, or the word `Any` for
+  every address. An upgrade keeps the recorded scope and prints it: an installation made without `-RemoteAddress`
+  recorded `Any`.
 
 ### Linux
 
@@ -28,6 +31,8 @@ All notable changes to JollyDV are listed here. To install it, see
 ### Windows (preview)
 
 - The installer has the service listen on every IPv4 address (`--listen 0.0.0.0:8443`), and takes `-SelfSignedOk`.
+- The installer no longer opens the port to every address by default: it wants `-RemoteAddress`, and prints the
+  firewall rule's scope after an install and an upgrade.
 
 ## v0.2.0-beta.3 (unreleased)
 

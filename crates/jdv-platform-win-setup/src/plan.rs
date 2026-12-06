@@ -58,7 +58,7 @@ pub struct Options {
     pub version: String,
     /// The OpenH264 answer: `-OpenH264`, else the recorded answer, else the question's.
     pub openh264: bool,
-    /// `-RemoteAddress`; `None` is `Any` on a first install and the recorded value on an upgrade.
+    /// `-RemoteAddress`; `None` is refused on a first install and is the recorded value on an upgrade.
     pub remote_address: Option<String>,
     /// `-JdvdArgs`; `None` adds nothing on a first install and keeps the recorded value on an upgrade. The recorded
     /// value holds `--self-signed-ok` once `-SelfSignedOk` was given, so new arguments need the switch again.
@@ -290,7 +290,8 @@ pub fn refuse_writable(path: &str, s: &Security) -> Result<(), Refusal> {
     }
 }
 
-/// Preflight, then the first install's steps, in this order: the install directory, the manifest, the shipped files
+/// Preflight (a scope not given is refused: `-RemoteAddress`, or `Any` in so many words), then the first install's
+/// steps, in this order: the install directory, the manifest, the shipped files
 /// and trees, the data directory (or a kept one adopted, its marker deleted), OpenH264 and the virtual display when
 /// chosen, the service and its SID type, the rule, the Uninstall key, and the service's start. Each directory is
 /// created by one step that carries its security descriptor.
@@ -298,7 +299,7 @@ pub fn refuse_writable(path: &str, s: &Security) -> Result<(), Refusal> {
 pub fn install(obs: &Observed, opts: &Options) -> Result<Vec<Step>, Refusal> {
     machine_check(obs)?;
     let tokens = args::certified(args::parse_jdvd_args(opts.jdvd_args.as_deref().unwrap_or(""))?, opts.self_signed_ok)?;
-    let scope = opts.remote_address.as_deref().map_or(Ok(Scope::Any), args::parse_scope)?;
+    let scope = args::parse_scope(opts.remote_address.as_deref().ok_or(ArgsError::NoScope)?)?;
     let install_dir = join(&obs.program_files_dir, INSTALL_DIR_NAME);
     let data_dir = join(&obs.program_data_dir, DATA_DIR_NAME);
     let e = obs.existing;
@@ -404,9 +405,11 @@ fn under(path: &str, root: &str) -> bool {
 
 /// Preflight, then an upgrade's steps (another recorded build) or a reconfigure's (the same build, no file
 /// written), the service stopped first and started last. Options not given keep their recorded values, and
-/// `-RemoteAddress Any` resets the scope. The command line gains the installer's `--listen` where the recorded
-/// arguments have none, and is refused with no certificate and no `-SelfSignedOk`, recorded or given. A recorded directory owned by neither Administrators nor SYSTEM refuses
-/// before any step; the others get their access list again, or the first install's one-call create if now missing.
+/// `-RemoteAddress Any` resets the scope; with no scope recorded and none given, the run is refused. The command
+/// line gains the installer's `--listen` where the recorded arguments have none, and is refused with no certificate
+/// and no `-SelfSignedOk`, recorded or given. A recorded directory owned by neither Administrators nor SYSTEM
+/// refuses before any step; the others get their access list again, or the first install's one-call create if now
+/// missing.
 /// The service is reconfigured in place, never deleted, and given its SID type. A reconfigure that changes nothing,
 /// its SID type already unrestricted, has no step.
 ///
@@ -450,8 +453,9 @@ pub fn upgrade_from(obs: &Observed, manifest: &Manifest, opts: &Options, past: &
     }
     let was_tokens = args::parse_jdvd_args(was_args)?;
     let tokens = args::certified(opts.jdvd_args.as_deref().map_or(Ok(was_tokens.clone()), args::parse_jdvd_args)?, opts.self_signed_ok)?;
-    let was_scope = was_scope.map_or(Ok(Scope::Any), args::parse_scope)?;
-    let scope = opts.remote_address.as_deref().map_or(Ok(was_scope.clone()), args::parse_scope)?;
+    // A manifest that records no scope wants one given, as a first install does.
+    let was_scope = was_scope.map(args::parse_scope).transpose()?;
+    let scope = opts.remote_address.as_deref().map(args::parse_scope).transpose()?.or_else(|| was_scope.clone()).ok_or(ArgsError::NoScope)?;
     let shipped = source_check(obs, opts)?;
     // `redo`: the choice changes, or `trust` is kept under another catalog pin, which is another build.
     let trust = opts.vdd_trust.unwrap_or(was_trust);
@@ -510,7 +514,7 @@ pub fn upgrade_from(obs: &Observed, manifest: &Manifest, opts: &Options, past: &
         (false, Some((true, _))) => Some(Step::DeleteFile { path: target }),
         (false, _) => None,
     };
-    if !(is_upgrade || created || h264.is_some() || tokens != was_tokens || scope != was_scope || redo || obs.service_lacks_sid) {
+    if !(is_upgrade || created || h264.is_some() || tokens != was_tokens || Some(&scope) != was_scope.as_ref() || redo || obs.service_lacks_sid) {
         return Ok(Vec::new());
     }
     steps.extend(h264.into_iter().chain(certs));
@@ -972,6 +976,16 @@ fn rule_state(sys: &mut dyn System, install_dir: &str, scope: &str) -> Result<St
     ].into_iter().filter(|(ok, _)| !ok).map(|(_, what)| what).collect();
     if !differ.is_empty() { return Err(format!("firewall rule {RULE_NAME}: {} not as installed", differ.join(", "))); }
     Ok(format!("firewall rule {RULE_NAME} enabled, remote addresses {scope}"))
+}
+
+/// The line a run prints for the rule it set: the port, and the scope as `-RemoteAddress` takes it and the manifest
+/// records it.
+pub fn scope_line(scope: &Scope) -> String {
+    let from = match scope {
+        Scope::Any => "Any".to_owned(),
+        Scope::List(items) => items.join(","),
+    };
+    format!("firewall: TCP {PORT} from {from}")
 }
 
 /// The firewall's lines an install prints: each profile's state, then the local policy's modify state, a warning
