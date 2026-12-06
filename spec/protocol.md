@@ -256,15 +256,27 @@ within these stream counts, the counts change by an amendment to this table, not
        counted once the address is validated, then a refused handshake; it is a count of its
        own, beside the TLS and WebSocket counts, with the same source keys, although a QUIC handshake is TLS 1.3 too. jdvd logs the connections it closes over the
        handshake rate or the connection caps at most once a minute, as one warning on `jdv::net` (#1276).
-     - **Unauthenticated connections:** the cap of 64 in total and 8 per source (step 2) counts every
-       unauthenticated TLS connection, including those for `/login`, and every unauthenticated QUIC connection from
+     - **Unauthenticated connections:** the cap of 64 in total and 8 per source (step 2), or, when any trusted source
+       is configured, 256 in total, 64 trusted connections per source and 8 untrusted ones, counts every
+       unauthenticated TLS connection,
+       including those for `/login`, and every unauthenticated QUIC connection from
        its admission: one pool, one eviction rule. The first request's headers and body (or the
        `auth` message) must finish within 5 s of accept, and each later request's within 5 s of its first byte; an
        idle keep-alive connection closes after 5 s; a response that makes no progress for 10 s after its first byte
        closes. A queued `/login` attempt is bounded by the per-user queue itself. A source may hold at most one delayed attempt across all users; a
        further one gets 429. When the cap is full, a connection from a source holding fewer connections than the
-       largest holder closes that holder's oldest one, so locking everyone out needs 64 sources. For this rule,
-       IPv6 sources count per /48. Nothing queues without a bound.
+       largest holder closes that holder's oldest one, so locking everyone out needs 64 sources (more with a trusted
+       source configured, and untrusted sources alone can't shut out a trusted one). For this rule,
+       IPv6 sources count per /48. Only untrusted connections are ever closed this way: a source's trusted and
+       untrusted connections are counted apart, an untrusted arrival applies the rule among untrusted holders and
+       is refused when none qualifies, and a trusted arrival under its own cap closes the oldest connection of the
+       largest untrusted holder whatever the counts. Nothing queues without a bound.
+     - **Trusted sources** (ADR-001 A6): the operator may name IPv4 and IPv6 ranges (`--trusted-source`). An address
+       in one is trusted; an IPv4-mapped IPv6 address matches an IPv4 range. An attempt from a trusted address is
+       exempt from the per-source attempts window, from the rule of one delayed attempt per source, and from the
+       global rule's delay; the per-user rule applies to it unchanged. Its connections are exempt from the
+       per-source TLS-handshake, WebSocket-upgrade and QUIC-handshake rates, and leave those keys uncounted. On a
+       Windows host the failure budget below applies to it as to any other source.
      - **On a Windows host, a per-account failure budget** (ADR-001 A2), from the first attempt and before the
        per-user rule. Before each `LogonUserW` call jdvd checks the failures it has itself caused for that account;
        when the budget is spent the attempt gets 429 with `Retry-After`, and Windows isn't called. The budget is
@@ -302,8 +314,8 @@ within these stream counts, the counts change by an amendment to this table, not
    - A valid token whose user already holds **8** authenticated connections, or while **256** are held in total,
      gets `bye` `busy` instead of `auth_ok`, then a close; the token stays valid, and the client reconnects with
      its usual backoff. A connection counts from `auth_ok` until it closes.
-   - jdvd caps unauthenticated connections at 64 in total and 8 per source (step 1), with the eviction rule of
-     step 1.
+   - jdvd caps unauthenticated connections as step 1 says (64 in total and 8 per source, more with trusted
+     sources), with the eviction rule of step 1.
    - Server → `auth_ok`.
    - **A WebTransport session** (§1) is admitted, then follows this step unchanged:
      `Origin`, one `auth`, the 5 s, the caps. Admission, in order: an attempt whose address QUIC has not validated
