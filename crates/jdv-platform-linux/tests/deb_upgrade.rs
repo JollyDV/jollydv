@@ -18,6 +18,7 @@ const CHECKS: &[&str] = &[
     "5-enablement",
     "6-listen",
     "7-sign-in",
+    "allow-group",
     "tls",
     "listen",
     "restart-held",
@@ -105,7 +106,7 @@ fn fakes(t: &TempDir, apt_body: &str) {
     );
     fake_tool(t, "apt-get", apt_body);
     fake_tool(t, "dpkg-query", "printf 'rc '");
-    for tool in ["dpkg", "systemctl"] {
+    for tool in ["dpkg", "systemctl", "gpasswd"] {
         fake_tool(t, tool, "");
     }
 }
@@ -127,8 +128,13 @@ fn run(t: &TempDir, keep: &str, body: &str) -> (String, String, Option<i32>) {
     (stdout, log, out.status.code())
 }
 
-/// The calls each scenario makes, in order, with OLD, NEW and TRANS in `d`.
+/// The calls each scenario makes, in order, with OLD, NEW and TRANS in `d`; each ends by taking the test user out of
+/// `jdv-users` before the purges, so the purge deletes the group and the next scenario under `all` starts without it.
 fn route(scenario: &str, d: &str) -> String {
+    route_to(scenario, d) + "gpasswd -d jdvupgrade jdv-users\n"
+}
+
+fn route_to(scenario: &str, d: &str) -> String {
     let old = |answer| {
         format!(
             "debconf-set-selections \njdv jdv/openh264 boolean {answer}\napt-get update -q\n\
@@ -231,6 +237,111 @@ fn each_scenario_reports_listen_after_the_upgrades_restart() {
         );
         assert!(at("restart-done") < listen, "{stdout}");
     }
+}
+
+/// Each scenario reports `allow-group` once the upgraded jdvd runs: before the sign-in check, which needs the user
+/// in the group, or in `both`, where the old jdvd runs until the held restart, after that restart.
+#[test]
+fn each_scenario_reports_allow_group_once_the_upgraded_jdvd_runs() {
+    for scenario in SCENARIOS {
+        let t = TempDir::new();
+        fakes(&t, "");
+        let (stdout, _, _) = run(&t, "", &format!("main OLD NEW TRANS DATA {scenario}"));
+        let at = |check: &str| stdout.find(&format!("UPGRADE {scenario} {check} PASS"));
+        let allow = at("allow-group");
+        assert!(allow.is_some() && at("upgrade") < allow, "{stdout}");
+        match scenario {
+            "both" => assert!(
+                at("restart-done") < allow && allow < at("listen"),
+                "{stdout}"
+            ),
+            _ => assert!(allow < at("7-sign-in"), "{stdout}"),
+        }
+    }
+}
+
+/// The `allow-group` check: the group exists with no members and the journal names it in the start-up line since
+/// the upgrade began; the user is refused, then added to the group, then signs in.
+#[test]
+fn the_allow_group_check_wants_an_empty_group_then_refuses_until_the_user_joins() {
+    let check = |entry: &str, journal: &str| {
+        let t = TempDir::new();
+        fakes(&t, "");
+        let group = format!("[ -z \"{entry}\" ] && exit 2; echo '{entry}'");
+        fake_tool(&t, "getent", &group);
+        fake_tool(
+            &t,
+            "journalctl",
+            &format!("echo 'INFO jdvd::server: {journal}'"),
+        );
+        fake_tool(&t, "usermod", "");
+        let body = "since='the upgrade'; sign_in() { echo \"sign_in $*\" >>calls.log; }\n\
+                    check_allow_group; echo \"$?:$why\"";
+        let (stdout, log, _) = run(&t, "check_allow_group", body);
+        (stdout, log)
+    };
+    let (empty, line) = ("jdv-users:x:990:", "members of jdv-users may sign in");
+    let (stdout, log) = check(empty, line);
+    assert_eq!(stdout, "0:\n", "{log}");
+    let order = "getent group jdv-users|journalctl -u jdvd.service --since the upgrade|sign_in 401\n\
+                 |usermod -aG jdv-users jdvupgrade|sign_in \n";
+    let mut from = 0;
+    for call in order.split('|') {
+        from += log[from..]
+            .find(call)
+            .unwrap_or_else(|| panic!("no {call:?} after {from} in:\n{log}"))
+            + 1;
+    }
+    let fail = |entry, journal| check(entry, journal).0;
+    let why = "the group jdv-users doesn't exist";
+    assert_eq!(fail("", line), format!("1:{why}\n"));
+    let why = "jdv-users has members: alice";
+    assert_eq!(fail("jdv-users:x:990:alice", line), format!("1:{why}\n"));
+    let why = "the journal has no start-up line naming jdv-users";
+    assert_eq!(
+        fail(empty, "members of jdv-staff may sign in"),
+        format!("1:{why}\n")
+    );
+}
+
+/// `sign_in 401` wants the refusal `auth_failed`; plain `sign_in` a token. The account is locked again either way.
+#[test]
+fn sign_in_checks_the_answer_it_is_told_to_expect() {
+    let check = |want: &str, code: &str, body: &str| {
+        let t = TempDir::new();
+        fakes(&t, "");
+        for tool in ["id", "useradd", "usermod", "chpasswd"] {
+            fake_tool(&t, tool, "cat >/dev/null");
+        }
+        let curl = format!(
+            "for a; do [ \"$o\" != -o ] || echo '{body}' >\"$a\"; o=$a; done; printf {code}"
+        );
+        fake_tool(&t, "curl", &curl);
+        let body = format!("log=$PWD/log; source \"$1\"; sign_in {want}; echo \"$?:$why\"");
+        let (stdout, log, _) = run(&t, "", &body);
+        assert!(
+            log.contains("usermod --lock --expiredate 1 jdvupgrade"),
+            "{log}"
+        );
+        stdout
+    };
+    assert_eq!(check("", "200", r#"{"token":"t"}"#), "0:\n");
+    assert_eq!(check("401", "401", r#"{"error":"auth_failed"}"#), "0:\n");
+    let why = "POST /login returned 200, not 401";
+    assert_eq!(
+        check("401", "200", r#"{"token":"t"}"#),
+        format!("1:{why}\n")
+    );
+    let why = "POST /login returned 401, not 200";
+    assert_eq!(
+        check("", "401", r#"{"error":"auth_failed"}"#),
+        format!("1:{why}\n")
+    );
+    let why = "POST /login's 401 isn't auth_failed";
+    assert_eq!(
+        check("401", "401", r#"{"error":"internal"}"#),
+        format!("1:{why}\n")
+    );
 }
 
 #[test]
