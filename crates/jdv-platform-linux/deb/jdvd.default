@@ -15,9 +15,10 @@
 # Users who share one address, such as a class or an office behind one router, meet the limits each address has:
 # 8 unauthenticated connections and 30 sign-ins a minute.
 # Name the networks your users come from with --trusted-source CIDR, once for each, to lift those limits for them.
-# The limits on each user's failed sign-ins still apply.
+# The slowdown on each user's failed sign-ins still applies; the budget of failed sign-ins for each name doesn't.
 #
-# Who may sign in: members of the group jdv-users, which the package makes empty, so nobody until you add them:
+# Who may sign in: members of the group jdv-users, which the package makes empty when it doesn't exist, so nobody
+# until you add them:
 #   sudo usermod -aG jdv-users USER
 # --allow-group names other groups instead, and --allow-all-accounts lets in every account at or above the
 # system's first ordinary uid. Root signs in only with --allow-root.

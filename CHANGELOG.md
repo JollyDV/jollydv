@@ -7,6 +7,9 @@ All notable changes to JollyDV are listed here. To install it, see
 
 ### Upgrading
 
+- **Linux: after the upgrade only members of the group `jdv-users` may sign in.** The upgrade makes the group, with
+  nobody in it: add your users with `sudo usermod -aG jdv-users <user>`, or set `--allow-all-accounts` in
+  `/etc/default/jdvd`. See "Who can sign in" in [docs/INSTALL.md](docs/INSTALL.md).
 - **Linux: after the upgrade `jdvd` listens on loopback only**, until you set `--listen` in `/etc/default/jdvd`. To
   serve other machines it also needs a certificate (`--tls-cert` and `--tls-key`) or `--self-signed-ok`; see "Let
   other machines in" in [docs/INSTALL.md](docs/INSTALL.md). The first start after the upgrade makes a new
@@ -28,9 +31,14 @@ All notable changes to JollyDV are listed here. To install it, see
 - The packages and the release builds are made without WebTransport, and refuse `--webtransport on`. A build from
   source with the Cargo feature `webtransport` has it, for testing.
 - `--trusted-source CIDR` names a network your users come from, such as a class behind one router: its addresses may
-  hold 64 connections before sign-in in place of 8, and have no cap on sign-ins a minute, while the limits on each
-  user's failed sign-ins still apply. It may be given more than once; see "A class behind one address" in
-  [docs/INSTALL.md](docs/INSTALL.md). On Windows it goes in `-JdvdArgs`.
+  hold 64 connections before sign-in in place of 8, and have no cap on sign-ins a minute. The slowdown on each user's
+  failed sign-ins still applies; on Linux the budget of failed sign-ins doesn't. It may be given more than once; see
+  "A class behind one address" in [docs/INSTALL.md](docs/INSTALL.md). On Windows it goes in `-JdvdArgs`.
+- `--allow-group NAME` names a group whose members may sign in, `jdv-users` by default; `--allow-all-accounts` lets
+  in every account at or above the system's first ordinary uid. A system account is always refused. Membership is
+  checked again at each attach and each desktop start.
+- Ten failed sign-ins for a name from addresses outside the trusted sources stop further attempts on it from there
+  until an hour passes with none, answered with 429. `sudo jdv unlock <name>` clears a name's failures.
 
 ### Windows (preview)
 

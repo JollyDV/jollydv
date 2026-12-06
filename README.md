@@ -84,7 +84,10 @@ Two warnings:
 
 ## Known limitations
 
-- Sign-in uses local system accounts only (PAM, `pam_unix`). There is no multi-factor sign-in.
+- Sign-in uses local system accounts only (PAM, `pam_unix`). There is no multi-factor sign-in. On Linux only members
+  of the group `jdv-users` may sign in, and the package makes it empty when it doesn't exist.
+- On Linux, ten failed sign-ins for a name from outside the trusted sources stop further attempts on it from outside
+  for up to an hour. JollyDV itself never locks an account.
 - One desktop per user, and XFCE only.
 - Restarting or upgrading `jdvd` ends every session.
 - The certificate is self-signed by default, so browsers warn until you set a real one.

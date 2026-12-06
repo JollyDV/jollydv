@@ -89,9 +89,10 @@ For an address in those networks:
 - its sign-ins have no cap a minute, and are never slowed when many sign-ins fail elsewhere;
 - its new connections and WebSocket upgrades are not rate-limited.
 
-The limits on each user still apply: after 5 failed sign-ins for one name within a minute, that name's attempts wait
-2 s each, and from its 10th failure in a row up to 30 s. Trust only networks you control, since anyone in them has
-these limits lifted.
+The slowdown on each user still applies: after 5 failed sign-ins for one name within a minute, that name's attempts
+wait 2 s each, and from its 10th failure in a row up to 30 s. On Linux the budget of failed sign-ins (see
+[Failed sign-ins](#failed-sign-ins)) doesn't: these networks are neither counted nor refused by it. Trust only networks
+you control, since anyone in them has these limits lifted.
 
 **A reverse proxy on the same machine** makes every user reach `jdvd` from one loopback address. Trusting loopback
 then lifts the limits for everyone the proxy serves, so the proxy must limit sign-in attempts itself.
@@ -220,10 +221,18 @@ https://jdv.example.org:8443/
 If you still have the self-signed pair, the browser warns first: compare the certificate's fingerprint with the one
 `jdvd` logged (see [The self-signed pair](#the-self-signed-pair)), then continue past the warning.
 
+On Linux, first put the account in the group `jdv-users`: the package makes the group empty, so nobody can sign in
+until you add them (see [Who can sign in](#who-can-sign-in)).
+
+```sh
+sudo usermod -aG jdv-users <user>
+```
+
 Sign in with a system account's name and password. The first sign-in starts that user's desktop. Each user has one
 desktop. If the same user signs in a second time, from another browser, the second sign-in takes the desktop over
 and the first page shows "superseded". Repeated wrong passwords are rate-limited: the server slows down further
-attempts for that user and for that address.
+attempts for that user and for that address, and on Linux ten failures stop further attempts on that name for an
+hour (see [Failed sign-ins](#failed-sign-ins)).
 
 Root is refused by default. The flags, the command-line tool and the other settings follow in the rest of this guide.
 
@@ -236,6 +245,7 @@ command with `sudo`.
 sudo jdv status
 sudo jdv session list
 sudo jdv session close <id>
+sudo jdv unlock <name>
 ```
 
 `sudo jdv status` prints the version, how long `jdvd` has been up and how many sessions are live, then the
@@ -256,6 +266,9 @@ certificate sha256 <64 hexadecimal digits>
 | `ATTACHED` | `yes` if a browser is connected to it, `no` if the desktop is running with nobody watching. |
 
 `sudo jdv session close <id>` ends that session and its desktop. The user loses any unsaved work in it.
+
+`sudo jdv unlock <name>` clears that name's failed sign-ins (see [Failed sign-ins](#failed-sign-ins)) and prints
+`unlocked`, whether or not the name had any.
 
 ### The jdvd flags
 
@@ -292,6 +305,8 @@ A change takes effect when `jdvd` restarts, and **a restart ends every session**
 | `--session-worker-path PATH` | Each session's worker program. It must be a regular file that only root can change, or `jdvd` refuses to start. Linux only. | `jdv-session-worker` next to `jdvd` (`/usr/lib/jdv/jdv-session-worker` in the package) |
 | `--source-url URL` | Where this build's source code is. An `https://` URL of printable ASCII without spaces, at most 2048 bytes. | This build's repository |
 | `--allow-root` | Lets root sign in. | Root is refused |
+| `--allow-group NAME` | A group whose members may sign in. It may be given more than once. Linux only. See [Who can sign in](#who-can-sign-in). | `jdv-users` |
+| `--allow-all-accounts` | Lets every account at or above the system's first ordinary uid sign in, whatever its groups. Not with `--allow-group`. Linux only. | Off |
 | `--help` | Prints the flag list and exits. | |
 
 `jdvd` refuses a flag it does not know, or a value that is missing or out of range, prints the reason and exits with
@@ -334,6 +349,49 @@ under the same advice as in [Exposure](#exposure). If `jdvd` cannot bind the UDP
 - Safari always uses WebSocket.
 
 The statistics overlay shows which transport a session uses (see the user guide).
+
+### Who can sign in
+
+On Linux an account may sign in only if all of these hold:
+
+- it is a member of the group `jdv-users`, as its primary or a supplementary group; or, with `--allow-group NAME`,
+  of one of the groups the flags name instead. `--allow-all-accounts` drops the group rule.
+- its uid is at or above the system's first ordinary uid, `UID_MIN` in `/etc/login.defs` (1000 when it isn't set).
+  System accounts are refused whatever the flags.
+- it isn't root. Root is governed by `--allow-root` alone (see [Root sign-in](#root-sign-in)).
+
+The package makes `jdv-users` as an empty system group when it doesn't exist, and keeps an existing one as it is. So
+after an install, or an upgrade from a release without the group, nobody can sign in until you add them:
+
+```sh
+sudo usermod -aG jdv-users <user>
+```
+
+The change counts from the user's next sign-in, with no restart. Group membership is checked again each time a
+browser attaches to a desktop and each time a desktop starts, so a user you take out of the group can't come back in;
+a desktop already running keeps running until it is closed (`sudo jdv session close <id>`). A refused account gets the
+same answer as a wrong password. At start `jdvd` logs who may sign in, and warns of an allowed group that doesn't
+exist. The purge deletes `jdv-users` only while it has no members.
+
+### Failed sign-ins
+
+On Linux each name has a budget of failed sign-ins from addresses outside the trusted sources
+(see [A class behind one address](#a-class-behind-one-address)):
+
+- Ten failures for a name stop further attempts on it from outside the trusted sources. Each is answered 429 with a
+  `Retry-After` header, the seconds until the budget clears, and PAM isn't asked.
+- The budget clears once an hour passes with no failure for that name. A success doesn't clear it. An attempt
+  answered 429 doesn't count, but an account that [Who can sign in](#who-can-sign-in) refuses counts like a wrong
+  password: a user not yet in `jdv-users` who keeps trying from outside spends the name's budget, so add the user
+  first, or run `sudo jdv unlock <name>` after.
+- The trusted sources are neither counted nor refused, so a user there can still sign in.
+- The count belongs to the typed name, whether or not an account has it; a few other names may share a count.
+- `sudo jdv unlock <name>` clears it at once.
+- `jdvd` logs a refusal at most once an hour for each count, with how many attempts it refused and no name.
+
+The budget stops attempts on a name from outside the trusted sources for up to an hour; it doesn't lock the account,
+and the trusted sources can still sign in. To lock accounts after failed sign-ins whatever their source, add a lockout
+module to PAM's configuration for JollyDV, `/etc/pam.d/jdv`.
 
 ### Root sign-in
 
@@ -412,6 +470,9 @@ sudo apt install ./jollydv_<version>_amd64.deb
 - With **a session live**, the upgrade does not restart `jdvd`, so nobody loses a desktop. The new files are on disk
   and `jdvd` still runs the old version. A session started in between gets the new agent. Finish the upgrade soon:
   once `sudo jdv session list` shows no session, run `sudo dpkg-reconfigure jollydv`.
+- **From v0.2.0-beta.3 or earlier, only members of `jdv-users` can sign in after the upgrade.** The upgrade makes
+  the group, with nobody in it: add your users with `sudo usermod -aG jdv-users <user>`, or set
+  `--allow-all-accounts`. See [Who can sign in](#who-can-sign-in).
 - **From v0.2.0-beta.3 or earlier, `jdvd` serves loopback only after the upgrade.** Those releases listened on every
   IPv4 address. Set `--listen` and a certificate, or `--self-signed-ok`, as in
   [Let other machines in](#let-other-machines-in), then restart `jdvd`. The first start after the upgrade makes a new
