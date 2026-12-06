@@ -33,10 +33,15 @@ Out of scope: the host's own configuration (its accounts, PAM modules, policies 
 
 ## Hardening
 
-- Install your own certificate (`--tls-cert` and `--tls-key`).
-- Allow the port only from the networks that need it, with a firewall or a VPN; on Windows, the installer requires those addresses, with `-RemoteAddress`.
-- Don't expose `jdvd` directly to the internet.
-- On Windows, set the machine's own inactivity lock as well.
+The supported way to serve other machines, in this order (see "Putting JollyDV on a network" in [docs/INSTALL.md](docs/INSTALL.md)):
+
+1. A certificate the browser verifies (`--tls-cert` and `--tls-key`).
+2. `--listen` for the addresses your users reach; on Linux `jdvd` serves loopback only until then. On Windows the installer has it listen on every IPv4 address, and the firewall scope limits who reaches it.
+3. `--trusted-source` for your users' networks, if many of them share one address.
+4. The allowed group: on Linux only its members sign in (`jdv-users` by default); on Windows, local Administrators.
+5. A firewall that admits the port only from the networks that need it; on Windows, the installer requires those addresses, with `-RemoteAddress`.
+
+Sign-in is still by password alone. On Windows, set the machine's own inactivity lock as well.
 
 ## Contact
 

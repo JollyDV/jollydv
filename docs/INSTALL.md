@@ -97,6 +97,24 @@ you control, since anyone in them has these limits lifted.
 **A reverse proxy on the same machine** makes every user reach `jdvd` from one loopback address. Trusting loopback
 then lifts the limits for everyone the proxy serves, so the proxy must limit sign-in attempts itself.
 
+### Putting JollyDV on a network
+
+To serve your users on other machines, set these up in this order:
+
+1. **A certificate their browsers verify**, with `--tls-cert` and `--tls-key`: see
+   [A real certificate](#a-real-certificate). Keep `--self-signed-ok` for a test, or for users who compare the
+   fingerprint.
+2. **Where to listen**, with `--listen`: see [Let other machines in](#let-other-machines-in). On Windows the installer
+   has `jdvd` listen on every IPv4 address, and the firewall scope of step 5 limits who reaches it.
+3. **Your users' networks**, with `--trusted-source`, if many of them share one address: see
+   [A class behind one address](#a-class-behind-one-address).
+4. **The allowed group**: put each user in `jdv-users`, or name your own groups: see
+   [Who can sign in](#who-can-sign-in). On Windows, the local Administrators group: see [Accounts](#accounts).
+5. **A firewall for everyone else**: admit port 8443 only from the networks that need it. On Windows the installer's
+   rule does this with `-RemoteAddress`: see [The firewall rule](#the-firewall-rule).
+
+What still holds after all five is in [Exposure](#exposure).
+
 ## The OpenH264 question
 
 During the install, `debconf` asks:
@@ -582,11 +600,13 @@ no sound package; it recommends `pipewire-pulse | pulseaudio`, so a host with ne
 
 ### Exposure
 
-JollyDV is not meant to face the internet directly.
+Serve other networks as [Putting JollyDV on a network](#putting-jollydv-on-a-network) sets out. Even then:
 
-- Set a real certificate for your machine's DNS name.
-- Put a firewall or a VPN in front of the machine.
-- Do not open port 8443 to the internet. This goes for UDP 8443 as well as TCP 8443.
+- Sign-in is by password alone, with no second factor: give every account in the allowed group a strong password.
+- On Linux, ten failed sign-ins for a name stop attempts on it from outside the trusted sources for up to an hour,
+  without locking the account (see [Failed sign-ins](#failed-sign-ins)). Windows locks the account itself (see
+  [Accounts](#accounts)).
+- Keep port 8443 closed to every network that doesn't need it, UDP 8443 as well as TCP 8443.
 
 ## JollyDV for Windows
 
