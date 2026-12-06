@@ -71,8 +71,19 @@ mod win_supervise;
 // The attention sequence: on Windows, and in tests on every target against the seams' fakes.
 #[cfg(any(windows, test))]
 mod win_sas;
+// The admission decision of a QUIC attempt: pure, so built and tested in every build; `wt_server` calls it.
+#[cfg_attr(
+    not(any(feature = "webtransport", test)),
+    expect(
+        dead_code,
+        reason = "used by `wt_server::serve`, in a build with WebTransport"
+    )
+)]
 mod wt_accept;
+// The WebTransport listener: only with the `webtransport` feature.
+#[cfg(feature = "webtransport")]
 mod wt_conn;
+#[cfg(feature = "webtransport")]
 mod wt_server;
 
 use std::env::consts::EXE_SUFFIX;
@@ -684,6 +695,9 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Option<Opts>, String>
             }
             "--webtransport" => {
                 cfg.webtransport = match v.as_str() {
+                    "on" if !cfg!(feature = "webtransport") => {
+                        return Err(format!("{f} on: this build has no WebTransport"));
+                    }
                     // v0.2.0's limit: the WebTransport listener is Linux only.
                     "on" if !cfg!(target_os = "linux") => {
                         return Err(format!("{f} on: Linux only in v0.2.0"));
@@ -1821,7 +1835,7 @@ mod tests {
 
     /// `--webtransport` is off by default and takes `on` or `off` only.
     // `--webtransport on` is refused off Linux.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "webtransport"))]
     #[test]
     fn webtransport_flag_parses() {
         assert!(!p(&[]).unwrap().unwrap().cfg.webtransport);
@@ -1833,6 +1847,16 @@ mod tests {
             let e = p(bad).err().unwrap_or_else(|| panic!("{bad:?} accepted"));
             assert!(e.contains("--webtransport"), "{e}");
         }
+    }
+
+    /// A build without the `webtransport` feature refuses `--webtransport on` and says why; `off` is accepted.
+    #[cfg(not(feature = "webtransport"))]
+    #[test]
+    fn webtransport_on_is_refused_without_the_feature() {
+        let e = p(&["--webtransport", "on"]).err().expect("on accepted");
+        assert_eq!(e, "--webtransport on: this build has no WebTransport");
+        let off = p(&["--webtransport", "off"]).unwrap().unwrap();
+        assert!(!off.cfg.webtransport);
     }
 
     #[test]
@@ -2410,7 +2434,7 @@ mod tests {
     }
 
     /// Off Linux `--webtransport on` is a start error naming the flag and `Linux only`.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(not(target_os = "linux"), feature = "webtransport"))]
     #[test]
     fn webtransport_on_is_refused_off_linux() {
         let e = p(&["--webtransport", "on"]).err().expect("on accepted");

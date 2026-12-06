@@ -288,6 +288,20 @@ jobs:
       # jdvd's spike (`jdvd --spike`) is a development build; release builds leave it out.
       - name: "[rust] cargo clippy and test (jdvd, spike)"
         run: cargo clippy -p jdvd --all-targets --features spike --locked -- -D warnings && cargo test -p jdvd --features spike --locked
+      # WebTransport is behind the `webtransport` feature of jdv-transport and jdvd, which the packages and the release
+      # build leave out. So the default jdvd must not hold the wtransport crate, and the feature's own code, which the
+      # workspace steps above no longer build, is linted and tested here.
+      - name: "[rust] cargo clippy and test (jdv-transport and jdvd, webtransport)"
+        run: |
+          tree=$(cargo tree -p jdvd --locked) # on its own line: a cargo failure fails the step
+          if grep -w wtransport <<<"$tree"; then
+            echo "::error::the default jdvd build holds the wtransport crate"
+            exit 1
+          fi
+          cargo clippy -p jdv-transport --all-targets --features webtransport --locked -- -D warnings
+          cargo test -p jdv-transport --features webtransport --locked
+          cargo clippy -p jdvd --all-targets --features webtransport --locked -- -D warnings
+          cargo test -p jdvd --features webtransport --locked
       # The Windows cross-check, per crate; the list becomes --workspace once every workspace crate builds there.
       # mingw-w64 is the C compiler that openh264's and zstd's build scripts need.
       - name: "[rust] cargo check for Windows (x86_64-pc-windows-gnu)"

@@ -1,7 +1,7 @@
 //! WebTransport echo spike: echoes bidirectional streams and datagrams.
 //!
 //! ```text
-//! cargo run -p jdv-transport --example wt_echo -- [--port 4433] [--cert cert.pem --key key.pem]
+//! cargo run -p jdv-transport --features webtransport --example wt_echo -- [--port 4433] [--cert cert.pem --key key.pem]
 //! ```
 //!
 //! Without `--cert`/`--key` it self-signs an ECDSA P-256 certificate valid for 14 days and prints its

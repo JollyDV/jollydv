@@ -22,6 +22,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+#[cfg(feature = "webtransport")]
 use time::OffsetDateTime;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
@@ -43,7 +44,9 @@ use crate::login::{MAX_BODY, Resp, Router, error, lock, now};
 use crate::platform::Pam;
 use crate::ratelimit::{Conn, Source};
 use crate::sessions::{self, Platform, Registry};
-use crate::{handshake, tls, upgrade, wt_conn, wt_server};
+use crate::{handshake, tls, upgrade};
+#[cfg(feature = "webtransport")]
+use crate::{wt_conn, wt_server};
 
 /// What main.rs fills from the flags.
 pub struct Config {
@@ -595,7 +598,14 @@ async fn serve_with<P: Platform>(
     let tls = tls::server_config(operator, &cfg.tls_dir)
         .map_err(|e| io::Error::other(TlsRefused(e.to_string())))?;
     let acceptor = TlsAcceptor::from(tls);
+    // A build without WebTransport has no listener to start; main.rs refuses the flag at the parse.
+    #[cfg(not(feature = "webtransport"))]
+    if cfg.webtransport {
+        let why = "--webtransport on: this build has no WebTransport";
+        return Err(refused_start(why.to_owned()));
+    }
     // Off binds no UDP socket; on binds one per listen address, before anything is accepted.
+    #[cfg(feature = "webtransport")]
     let (wt, rotation) = if cfg.webtransport {
         let addrs = listeners.iter().map(TcpListener::local_addr);
         let addrs = addrs.collect::<io::Result<Vec<_>>>()?;
@@ -610,6 +620,7 @@ async fn serve_with<P: Platform>(
     if let Some(line) = h264_notice(&cap) {
         log::info!("{line}");
     }
+    #[cfg(feature = "webtransport")]
     let (hashes, pins) = watch::channel(rotation.iter().map(|r| r.pinned.sha256).collect());
     let sh = Arc::new(Shared {
         router: Router {
@@ -631,7 +642,10 @@ async fn serve_with<P: Platform>(
         licenses,
         bundle,
         // The pinned certificate's hash; none with the operator's.
+        #[cfg(feature = "webtransport")]
         transports: cfg.webtransport.then_some(pins),
+        #[cfg(not(feature = "webtransport"))]
+        transports: None,
         origin: Origin::now(),
     });
     if let Some(c) = control {
@@ -642,7 +656,9 @@ async fn serve_with<P: Platform>(
     }
     // The QUIC loops, one per UDP socket and all on the one handler, stop with the TCP ones: when `wt_stop`
     // is sent or dropped. The rotation never ends: it stops with them.
+    #[cfg(feature = "webtransport")]
     let (wt_stop, wt_stopped) = oneshot::channel::<()>();
+    #[cfg(feature = "webtransport")]
     let wt_loop = (!wt.is_empty()).then(|| {
         let (held, sh) = (sh.clone(), sh.clone());
         tokio::spawn(async move {
@@ -676,7 +692,9 @@ async fn serve_with<P: Platform>(
         _ = futures_util::future::join_all(loops) => {}
         () = stop => {}
     }
+    #[cfg(feature = "webtransport")]
     drop(wt_stop);
+    #[cfg(feature = "webtransport")]
     if let Some(l) = wt_loop {
         let _ = l.await; // its endpoints, and so the UDP sockets, are dropped with it
     }
@@ -829,7 +847,7 @@ impl Refusals {
     }
 
     /// The counts over the rate and over the slots, both transports together.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "webtransport"))]
     pub(crate) fn counts(&self) -> (u64, u64) {
         (self.rate.iter().sum(), self.slots.iter().sum())
     }
@@ -1089,6 +1107,7 @@ pub(crate) mod tests {
     use super::*;
     #[cfg(unix)]
     use jdv_platform_linux::pam::{AuthError, PamBackend};
+    #[cfg(feature = "webtransport")]
     use jdv_transport::wt_config::server_config;
     use std::fs;
     use std::path::Path;
@@ -1099,6 +1118,7 @@ pub(crate) mod tests {
     use tokio_rustls::rustls::pki_types::pem::PemObject;
     use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
     use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+    #[cfg(feature = "webtransport")]
     use wtransport::{Endpoint, Identity};
 
     /// An owner whose `Drop` records whether its bytes were all zero by then.
@@ -1263,19 +1283,16 @@ pub(crate) mod tests {
         }
     }
 
-    /// An operator's certificate and key for `localhost`, written under `dir`. Valid for under
-    /// 14 days, so a WebTransport client may pin it by hash.
-    ///
-    /// Written with `std::fs`, complete on return (#1529). wtransport's `store_pemfile` writes
-    /// through a `tokio::fs::File` it never flushes, so its write could still be pending when
-    /// the client and the server read the file: an empty chain ("peer sent no certificates"),
-    /// whose server then closed its listener, or a client trusting nothing (`UnknownIssuer`).
+    /// An operator's certificate and key for `localhost` (ECDSA P-256), written under `dir`, complete on return.
+    /// Valid for under 14 days, so a WebTransport client may pin it by hash.
     fn operator_pair(dir: &Path) -> (PathBuf, PathBuf) {
-        let id = Identity::self_signed(["localhost"]).unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
+        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::hours(1);
+        params.not_after = params.not_before + time::Duration::days(13);
+        let key = rcgen::KeyPair::generate().unwrap();
         let (c, k) = (dir.join("op-cert.pem"), dir.join("op-key.pem"));
-        let chain = id.certificate_chain().as_slice().iter();
-        fs::write(&c, chain.map(|c| c.to_pem()).collect::<String>()).unwrap();
-        fs::write(&k, id.private_key().to_secret_pem()).unwrap();
+        fs::write(&c, params.self_signed(&key).unwrap().pem()).unwrap();
+        fs::write(&k, key.serialize_pem()).unwrap();
         (c, k)
     }
 
@@ -2016,6 +2033,7 @@ pub(crate) mod tests {
 
     /// On, UDP is bound on the TCP listener's address and port, and a loopback client
     /// pinned to the operator's certificate reaches `welcome` through `serve`.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn on_binds_udp_on_the_tcp_port() {
@@ -2027,6 +2045,7 @@ pub(crate) mod tests {
     }
 
     /// The SHA-256 of the operator's certificate in `f`.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     async fn op_hash(f: &Fx) -> wtransport::tls::Sha256Digest {
         let (c, k) = (f.dir.join("op-cert.pem"), f.dir.join("op-key.pem"));
@@ -2035,6 +2054,7 @@ pub(crate) mod tests {
     }
 
     /// A loopback client pinned to `hash` reaches `welcome` through `serve` with `tok`.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     async fn welcome_pinned(f: &Fx, tok: &[u8; 32], hash: wtransport::tls::Sha256Digest) {
         use crate::wt_conn::tests::{AUTH, Wt, msg, welcomed};
@@ -2053,6 +2073,7 @@ pub(crate) mod tests {
     }
 
     /// The hashes `/transports` names, decoded.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     async fn pinned_hashes(f: &Fx) -> Vec<[u8; 32]> {
         let res = send_raw(f, "GET /transports", "", "").await;
@@ -2069,6 +2090,7 @@ pub(crate) mod tests {
 
     /// Without the operator's pair the QUIC listener serves a pinned
     /// certificate, `/transports` names its hash, and a client pinned to it reaches `welcome`.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn self_signed_mode_reaches_welcome() {
@@ -2087,6 +2109,7 @@ pub(crate) mod tests {
 
     /// With two listen addresses WebTransport is on both: `/transports` names the one pinned certificate, and a
     /// session reaches `welcome` on each address's UDP port.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn webtransport_is_served_on_every_listen_address() {
@@ -2124,6 +2147,7 @@ pub(crate) mod tests {
 
     /// The operator's certificate is not pinned and never replaced: eight days on,
     /// `/transports` names no hash and the listener still serves the operator's certificate.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn no_rotation_with_the_operator_certificate() {
@@ -2165,6 +2189,7 @@ pub(crate) mod tests {
     }
 
     /// On, with the operator's certificate, the list is empty.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn transports_empty_list_with_operator_cert() {
@@ -2250,6 +2275,7 @@ pub(crate) mod tests {
     }
 
     /// A UDP port already held refuses the start, naming it, with status 2.
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn udp_bind_failure_is_status_2() {
@@ -2272,6 +2298,30 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(no_restart(&e), "{e}");
         assert!(e.to_string().contains(&format!("udp {addr}")), "{e}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A build without WebTransport that is handed `webtransport: true` refuses the start, with status 2:
+    /// main.rs refuses the flag first, and this is behind it.
+    #[cfg(not(feature = "webtransport"))]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn webtransport_on_is_refused_in_a_build_without_it() {
+        let dir = std::env::temp_dir().join(format!("jdvd-server-no-wt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = Config {
+            webtransport: true,
+            ..config(&dir, &[])
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refused = serve(listener, cfg, Unsupported, Pam::new(Arc::new(TestPam)));
+        let e = tokio::time::timeout(Duration::from_secs(5), refused)
+            .await
+            .expect("refused at once")
+            .unwrap_err();
+        assert!(no_restart(&e), "{e}");
+        let why = "--webtransport on: this build has no WebTransport";
+        assert_eq!(e.to_string(), why);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2574,6 +2624,7 @@ pub(crate) mod tests {
 
     /// An attempt that gets a Retry is counted nowhere and logged
     /// nowhere, then or in the minute's line.
+    #[cfg(feature = "webtransport")]
     #[tokio::test]
     async fn retries_are_not_logged() {
         use wtransport::{ClientConfig, endpoint::IncomingSession};
@@ -2607,6 +2658,7 @@ pub(crate) mod tests {
 
     /// One info line at start names the UDP address; the listener's lines say nothing
     /// of the key, and no line holds any of it. (tls.rs's mode warning names the key's path.)
+    #[cfg(feature = "webtransport")]
     #[cfg(unix)]
     #[tokio::test]
     async fn start_line_names_the_address() {

@@ -205,7 +205,7 @@ A change takes effect when `jdvd` restarts, and **a restart ends every session**
 | `--file-quota-transfers N` | Transfers each session may make per rolling hour, 1 to 10000. See [File transfer limits](#file-transfer-limits). | `1000` |
 | `--file-quota-gib N` | GiB each session may offer per rolling hour, 1 to 1024. | `16` |
 | `--audio on\|off` | Sends the desktop's sound to the browser. It adds up to 96 kbit/s beside the bitrate ceiling. See [Sound](#sound). | `on` |
-| `--webtransport on\|off` | Adds a second transport over UDP on the same port number. Linux only. See [WebTransport](#webtransport). | `off` |
+| `--webtransport on\|off` | Adds a second transport over UDP on the same port number. Linux only, and only in a build with WebTransport: the packages have none and refuse `on`. See [WebTransport](#webtransport). | `off` |
 | `--tls-cert PATH` | PEM certificate. Needs `--tls-key` as well. | A self-signed pair |
 | `--tls-key PATH` | PEM private key. Needs `--tls-cert` as well. | A self-signed pair |
 | `--openh264-path PATH` | Where `jdvd` looks for the H.264 library. Leave it alone: the agent uses the fixed path `/usr/lib/jdv/libopenh264.so`. | `/usr/lib/jdv/libopenh264.so` |
@@ -229,8 +229,11 @@ flag changes the port or the address. With `--webtransport on` it also uses UDP 
 WebTransport is a second way for the browser to talk to `jdvd`, over UDP instead of TCP. A stalled file transfer or
 a lost packet then holds up less of the desktop. It is off by default, and in v0.2.0 it works on Linux only.
 
-Its security review isn't done yet, so turn it on only for testing. To turn it on, set `--webtransport on` in
-`JDVD_OPTS` and restart `jdvd`. Then open UDP port 8443 as well as TCP 8443,
+Its security review isn't done yet, so the `jollydv` package and the release builds are made without it: there
+`--webtransport on` is refused at start with a message, and `jdvd` serves WebSocket only. To test it, build `jdvd`
+from source with the Cargo feature `webtransport` (`cargo build --release -p jdvd --features webtransport`) and put
+that binary in place of the package's, `/usr/lib/jdv/jdvd`. Then set `--webtransport on` in `JDVD_OPTS` and restart
+`jdvd`. An upgrade of the package puts its own binary back. Open UDP port 8443 as well as TCP 8443,
 under the same advice as in [Exposure](#exposure). If `jdvd` cannot bind the UDP port, it logs the reason and stops.
 
 - With a real certificate (`--tls-cert` and `--tls-key`), nothing else is needed. The UDP side uses the same pair.

@@ -14,6 +14,8 @@ workspace = true
 [features]
 # The spine spike (`jdvd --spike`), for development runs only: release builds leave it out.
 spike = []
+# WebTransport (`--webtransport on`, the `wt_*` modules). Off by default: the packages and the release build leave it out.
+webtransport = ["dep:wtransport", "dep:time", "jdv-transport/webtransport"]
 
 [dependencies]
 data-encoding = "2"
@@ -27,16 +29,16 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 # The supervisor's machines on every target; on Windows the service seam and the console query.
 jdv-platform-win = { path = "../jdv-platform-win" }
 jdv-proto = { version = "0.2.0-beta.3", path = "../jdv-proto" }
-jdv-transport = { path = "../jdv-transport", features = ["webtransport"] } # jdvd only: the agent never holds the network or TLS (ADR-001 §2)
+jdv-transport = { path = "../jdv-transport" } # jdvd only: the agent never holds the network or TLS (ADR-001 §2)
 rcgen = "0.14"
 sha2 = "0.10"
 socket2 = "0.6.5" # a listener's socket, made before its bind
 subtle = "2"
-time = "0.3" # the pinned certificate's validity
+time = { version = "0.3", optional = true } # the pinned certificate's validity
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "sync", "time", "process", "signal"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = "0.30"
-wtransport = { version = "0.7", features = ["self-signed"] } # the WebTransport listener
+wtransport = { version = "0.7", features = ["self-signed"], optional = true } # the WebTransport listener
 zeroize = "1"
 
 # Unix only: a Windows build has no Linux platform.
@@ -49,6 +51,7 @@ jdv-platform-win-setup = { path = "../jdv-platform-win-setup" } # the installer'
 
 [dev-dependencies]
 socket2 = { version = "0.6.5", features = ["all"] } # tests read back an accepted socket's options
+time = "0.3" # a test certificate's validity
 tokio = { version = "1", features = ["test-util"] }
 x509-parser = "0.18" # tests read the pinned certificate back
 jdv-platform-win-setup = { path = "../jdv-platform-win-setup" } # a test holds the SAS marker's name to the service's

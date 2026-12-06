@@ -10,10 +10,12 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+#[cfg(feature = "webtransport")]
 use time::{Duration, OffsetDateTime};
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+#[cfg(feature = "webtransport")]
 use wtransport::Identity;
 
 /// Where the self-signed pair lives unless told otherwise.
@@ -83,21 +85,27 @@ pub fn server_config(
 }
 
 /// How far a pinned certificate's `notBefore` lies before it is made (1 hour).
+#[cfg(feature = "webtransport")]
 pub const PINNED_BACKDATE: Duration = Duration::hours(1);
 /// A pinned certificate's whole validity, from `notBefore` (13 days; the browsers' limit
 /// is under 14).
+#[cfg(feature = "webtransport")]
 pub const PINNED_VALIDITY: Duration = Duration::days(13);
 /// A pinned certificate's age at which it is replaced (7 days).
+#[cfg(feature = "webtransport")]
 pub const PINNED_ROTATE: Duration = Duration::days(7);
 /// A pinned certificate's age at which the next one is made and its hash named beside the served
 /// one's (6 days), so a page pins both before the listener changes.
+#[cfg(feature = "webtransport")]
 pub const PINNED_ANNOUNCE: Duration = Duration::days(6);
 /// How long the replaced certificate's hash is still named after the change (300 s).
+#[cfg(feature = "webtransport")]
 pub const PINNED_OVERLAP: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The QUIC listener's short-lived certificate for a self-signed install, which
 /// the page pins by `sha256`. Its key lives in memory only; it has no `Debug`, so it is never
 /// printed.
+#[cfg(feature = "webtransport")]
 pub struct Pinned {
     pub identity: Identity,
     /// The SHA-256 of the certificate's DER.
@@ -105,6 +113,7 @@ pub struct Pinned {
     pub made: OffsetDateTime,
 }
 
+#[cfg(feature = "webtransport")]
 impl Pinned {
     /// Whether it is due to be replaced: from [`PINNED_ROTATE`] after it was made.
     pub fn due(&self, now: OffsetDateTime) -> bool {
@@ -120,6 +129,7 @@ impl Pinned {
 
 /// A new pinned certificate made at `now`: self-signed ECDSA P-256 for `localhost`, valid from
 /// `now` − [`PINNED_BACKDATE`] for [`PINNED_VALIDITY`]. Nothing is written to disk.
+#[cfg(feature = "webtransport")]
 pub fn pinned(now: OffsetDateTime) -> io::Result<Pinned> {
     let not_before = now - PINNED_BACKDATE;
     let identity = Identity::self_signed_builder()
@@ -365,14 +375,17 @@ mod tests {
     }
 
     /// A made time with whole seconds, as X.509 records them.
+    #[cfg(feature = "webtransport")]
     fn at() -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(1_795_000_000).unwrap()
     }
 
+    #[cfg(feature = "webtransport")]
     fn der(p: &Pinned) -> &[u8] {
         p.identity.certificate_chain().as_slice()[0].der()
     }
 
+    #[cfg(feature = "webtransport")]
     #[test]
     fn pinned_validity_is_13_days_from_an_hour_ago() {
         let p = pinned(at()).unwrap();
@@ -384,6 +397,7 @@ mod tests {
         assert_eq!(p.made, at());
     }
 
+    #[cfg(feature = "webtransport")]
     #[test]
     fn pinned_key_is_p256() {
         use x509_parser::oid_registry::{OID_EC_P256, OID_KEY_TYPE_EC_PUBLIC_KEY};
@@ -400,6 +414,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "webtransport")]
     #[test]
     fn pinned_hash_matches_the_der() {
         use sha2::{Digest, Sha256};
@@ -407,6 +422,7 @@ mod tests {
         assert_eq!(p.sha256, <[u8; 32]>::from(Sha256::digest(der(&p))));
     }
 
+    #[cfg(feature = "webtransport")]
     #[test]
     fn two_calls_differ() {
         let (a, b) = (pinned(at()).unwrap(), pinned(at()).unwrap());
@@ -415,6 +431,7 @@ mod tests {
         assert_ne!(key(&a), key(&b));
     }
 
+    #[cfg(feature = "webtransport")]
     #[test]
     fn due_at_7_days() {
         let p = pinned(at()).unwrap();
@@ -425,6 +442,7 @@ mod tests {
     }
 
     /// The next one is announced a day before, and the old hash goes 300 s after.
+    #[cfg(feature = "webtransport")]
     #[test]
     fn announced_at_6_days() {
         let p = pinned(at()).unwrap();
@@ -436,6 +454,7 @@ mod tests {
         assert_eq!(PINNED_OVERLAP.as_secs(), 300);
     }
 
+    #[cfg(feature = "webtransport")]
     #[test]
     fn nothing_is_written() {
         let s = scratch("pinned");
