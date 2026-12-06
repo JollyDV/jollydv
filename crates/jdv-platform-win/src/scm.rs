@@ -11,6 +11,9 @@ pub const RUNNING: u32 = 4;
 pub const SPECIFIC_ERROR: u32 = 1066;
 pub const NEVER_STARTED: u32 = 1077;
 
+/// What [`query`] fails with when there is no service of that name (`ERROR_SERVICE_DOES_NOT_EXIST`).
+pub const DOES_NOT_EXIST: u32 = 1060;
+
 /// A service as the manager reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
