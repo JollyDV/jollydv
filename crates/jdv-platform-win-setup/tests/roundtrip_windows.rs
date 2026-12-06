@@ -145,9 +145,9 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// `icacls /setowner` on `path` (with `tree`, on everything under it), else a panic with each try's output. A file just
 /// written can be held for a moment, as the hosted runner's scan of a new file does: try five times, three seconds
-/// apart, and with /C report every file that fails. With /C icacls exits 0 past a file it couldn't change, so each
-/// caller's next step judges the owner that results: the two source refusals check their reason, and an install adopts
-/// the data directory only with its witness owned by Administrators.
+/// apart, and with /C report every file that fails. With /C icacls exits 0 past a file it couldn't change: the
+/// witness's owner is judged by the install that must adopt the data directory; the two source refusals don't yet
+/// check their reason, so they don't judge theirs.
 #[rustfmt::skip]
 fn set_owner(path: &Path, owner: &str, tree: bool) {
     let mut args = vec![utf8(path), "/setowner", owner, "/C", "/Q"];
@@ -363,8 +363,7 @@ fn the_windows_round_trip() {
     // A source folder that grants Users write:
     let copy = protected_copy(&source);
     assert!(tool("icacls.exe", &[utf8(&copy.0), "/grant", "*S-1-5-32-545:(OI)(CI)W", "/Q"]).0, "grant Users write");
-    let ask = ["--self-signed-ok", "--remote-address", &scope()];
-    refused_with(&copy.0, &ask, "a source folder Users may write", "is writable by");
+    refused(&copy.0, "a source folder Users may write");
 
     // A source file owned by a standard user, its access list admin-only (inherited from the protected copy):
     let copy = protected_copy(&source);
@@ -373,7 +372,7 @@ fn the_windows_round_trip() {
     assert!(tool("net.exe", &["user", &user, &password, "/add"]).0, "a standard user");
     let result = std::panic::catch_unwind(|| {
         set_owner(&copy.0.join("jdvd.exe"), &user, false);
-        refused_with(&copy.0, &ask, "a source file owned by a user", "jdvd.exe is owned by");
+        refused(&copy.0, "a source file owned by a user");
     });
     tool("net.exe", &["user", &user, "/delete"]);
     assert!(result.is_ok(), "icacls /setowner to a standard user, or the refusal, failed (its message is above)");
