@@ -1,8 +1,9 @@
 # ADR-001: jdv architecture
 
-Status: **accepted (6 Nov 2026)**, with the conditions recorded under each decision, and amended five times:
+Status: **accepted (6 Nov 2026)**, with the conditions recorded under each decision, and amended six times:
 A1 (12 Nov 2026: Linux login sessions), A2 (14 Nov 2026: the Windows host), A3 (16 Nov 2026: a session belongs to
-the account's name), A4 (16 Nov 2026: WebTransport over streams) and A5 (16 Nov 2026: audio is core channel 7).
+the account's name), A4 (16 Nov 2026: WebTransport over streams), A5 (16 Nov 2026: audio is core channel 7) and A6
+(6 Dec 2026: who signs in, trusted sources and listening).
 Sources: the project's own design and public specs only: RFC 6455, RFC 8949 (CBOR), RFC 8610 (CDDL), W3C WebCodecs
 and WebTransport. Nothing here comes from a proprietary product's internals.
 
@@ -101,7 +102,8 @@ the parts so per-crate specs can be written.
    - jdvd stores only a hash of the token and compares it in constant time. Expiry slides, with an absolute maximum
      lifetime.
    - `/login` and the WebSocket upgrade check `Origin`, and `/login` is rate-limited from the first build. On
-     Windows `jdvd` also keeps a per-account failure budget, and every attach re-checks the account (A2).
+     Windows `jdvd` also keeps a per-account failure budget, and every attach re-checks the account (A2). On Linux
+     only an allowed group signs in, a failure budget applies, and every attach re-checks membership (A6).
    - The token is sent in **the first and only message accepted before authentication**: a fixed 32-byte binary
      `auth`, so no CBOR decoder is reachable before it. **Nothing is negotiated before authentication succeeds.** It
      is never sent in a URL. There's an auth timeout, and a cap on unauthenticated connections.
@@ -404,3 +406,32 @@ Audio went into v0.2.0 on 16 Nov 2026, with the amendments below. `spec/protocol
   video; a stream of its own is a later, measured choice.
 - The agent captures it inside the user's login session (A1) and never from another session.
 - **§3's channel table** reads `7 | audio` and `8–15 | reserved for core use`.
+
+### A6. Who signs in, trusted sources and listening (6 Dec 2026)
+
+A host gains rules for who signs in, which networks it trusts and where it listens, so that it can be reached from
+more than its own machine. `spec/protocol.md` §3 holds the contract. A6 changes §7. The allowed group and the
+failure budget below are a Linux host's: a Windows host keeps A2's administrator rule and its own budget, which
+applies to trusted sources too, and refuses `--allow-group` and `--allow-all-accounts`. Trusted sources and listening
+apply to both hosts.
+
+- **Who may sign in (Linux).** Only an account in an allowed group can sign in: `jdv-users` by default, which the
+  package creates empty, or the groups the operator names (`--allow-group`); `--allow-all-accounts` lifts the rule. An
+  account below the first ordinary uid is refused whatever its groups and flags, and root stays under `--allow-root`
+  alone. A refused account takes the unknown-name path, so a refusal looks like a wrong password and PAM never sees the
+  name. Membership is checked again at every attach, as the Windows host re-checks the account (A2).
+- **A failure budget (Linux).** §7's "`/login` is rate-limited" gains, on a Linux host, a budget of the failures `jdvd`
+  sees from addresses outside the trusted sources: ten failures against a bucket of names, cleared only by an hour with
+  none. A spent bucket answers 429 with `Retry-After` before PAM is called. Buckets are a keyed hash of the name as
+  typed, lowercased, so the answer is the same for a name that exists and one that doesn't. An attempt in flight holds a
+  reservation, so parallel attempts can't pass the budget together.
+  - **What it costs.** From outside the trusted sources, ten wrong passwords lock a name out of `jdvd`, and only out of
+    `jdvd`, an hour at a time, and anyone who knows the name can repeat it. It doesn't lock the account. That is the
+    trade for bounding how fast a name can be guessed; `jdv unlock` clears a bucket.
+- **Trusted sources.** The operator can name trusted networks (`--trusted-source`). Their connections get a higher cap
+  and are never evicted; they skip the per-source rates and, on a Linux host, the budget, and their failures don't count
+  towards it. The per-user delay between attempts still applies to them. They exist so that a classroom or office behind
+  one address isn't throttled as one client.
+- **Listening.** `jdvd` listens on loopback unless the operator names the addresses (`--listen`), and refuses to serve
+  beyond loopback on its built-in certificate unless told to (`--self-signed-ok`). Exposing a host is then two
+  deliberate steps.
