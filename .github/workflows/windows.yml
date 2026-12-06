@@ -1,6 +1,8 @@
 # Windows CI on GitHub's hosted runner. Job `msvc`: the x86_64-pc-windows-msvc release build with the static C
 # runtime and the unit tests; on main, also the artifact `jdv-win-msvc`, the build that Windows test machines run.
-# Job `probe`: the Windows probe, by manual dispatch, which fails only on a failed build. Neither job reads a secret.
+# Job `probe`: the Windows probe, by manual dispatch, which fails only on a failed build. Jobs `roundtrip-bin`,
+# `roundtrip-zip` and `roundtrip`: the installer's round trip on the runner, from a zip packed as a release packs it.
+# No job reads a secret.
 name: windows
 
 # The pull_request set stays this narrow because a red run blocks the merge where the repository's rules require it,
@@ -36,9 +38,9 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: "msvc: the build, tests and (on main) the artifact; probe: the probe's PA-83 and PA-90 run"
+        description: "msvc: the build, tests and (on main) the artifact; probe: the probe's PA-83 and PA-90 run; roundtrip: the installer's round trip"
         type: choice
-        options: [msvc, probe]
+        options: [msvc, probe, roundtrip]
         default: msvc
 
 # Runs are grouped per ref: a pull request's newer push cancels its older
@@ -298,3 +300,141 @@ jobs:
           path: ${{ runner.temp }}/probe-lines/
           retention-days: 7
           if-no-files-found: ignore
+
+  # The Windows round trip, crates/jdv-platform-win-setup/tests/roundtrip_windows.rs: the release zip installed,
+  # upgraded and uninstalled on the hosted runner, a throwaway machine with administrator rights, and the installer's
+  # refusals (no -RemoteAddress, no certificate) with the machine left as it was. Three jobs, as release.yml makes its
+  # zip: the binaries on Windows, the zip on Linux by the same build-zip.sh, then the test on Windows from that zip,
+  # extracted into a directory protected as docs/INSTALL.md says. The test is #[ignore]d, so `msvc` lists it as
+  # ignored; here it runs with --ignored. On a dispatch with job roundtrip, a push to develop and a pull request; it is
+  # not a required check. The display driver's part (JDV_SETUP_ROUNDTRIP_VDD) stays off.
+  roundtrip-bin:
+    name: roundtrip-bin
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop') || inputs.job == 'roundtrip'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1 branch
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: cache week (ISO)
+        id: week
+        shell: bash
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      # msvc's cache, restored only: this job never saves.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: msvc-rust-1.99.1-${{ steps.week.outputs.week }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: msvc-rust-1.99.1-${{ steps.week.outputs.week }}-
+      # release.yml's build of the three shipped binaries.
+      - name: cargo build --release (x86_64-pc-windows-msvc)
+        shell: bash
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p jdvd -p jdv-agent -p jdv-platform-win-setup
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: roundtrip-win-bin
+          path: |
+            target/x86_64-pc-windows-msvc/release/jdvd.exe
+            target/x86_64-pc-windows-msvc/release/jdv-agent.exe
+            target/x86_64-pc-windows-msvc/release/jdv-setup.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  roundtrip-zip:
+    name: roundtrip-zip
+    needs: roundtrip-bin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1 branch (notices.py's cargo metadata)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          token: "" # not the job token: its post step runs after the build, which can put anything on PATH
+      # web/dist for the zip, web/node_modules for notices.py.
+      - name: web bundle
+        working-directory: web
+        run: npm ci --ignore-scripts && npm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: roundtrip-win-bin
+          path: win-bin
+      - name: Build the Windows zip
+        run: |
+          crates/jdv-platform-win-setup/package/build-zip.sh --bin-dir win-bin --version "roundtrip-${GITHUB_SHA::7}" \
+            --sha "$GITHUB_SHA" --repository "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --out zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: roundtrip-zip
+          path: zip/*.zip
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0 # already a zip
+
+  roundtrip:
+    name: roundtrip
+    needs: roundtrip-zip
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@263313d2989f864a2b8613f97277288638e7d8f8 # 1.99.1 branch
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: cache week (ISO)
+        id: week
+        shell: bash
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: msvc-rust-1.99.1-${{ steps.week.outputs.week }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: msvc-rust-1.99.1-${{ steps.week.outputs.week }}-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: roundtrip-zip
+          path: zip
+      # docs/INSTALL.md's "Download and check": a new directory only SYSTEM and Administrators may write to, the zip
+      # extracted into it. The test installs from the folder the zip holds.
+      - name: extract the zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = @(Get-ChildItem zip\*.zip)
+          if ($zip.Count -ne 1) { throw "want one zip, found $($zip.Count)" }
+          $dir = 'C:\jdv-install'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          icacls $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+          if ($LASTEXITCODE -ne 0) { throw 'icacls failed' }
+          Expand-Archive $zip[0].FullName -DestinationPath $dir
+          $src = Join-Path $dir $zip[0].BaseName
+          if (-not (Test-Path (Join-Path $src 'jdv-setup.exe'))) { throw "no jdv-setup.exe in $src" }
+          Add-Content -Path $env:GITHUB_ENV -Value "JDV_SETUP_SOURCE=$src"
+      - name: cargo test the round trip (x86_64-pc-windows-msvc)
+        shell: bash
+        env:
+          JDV_SETUP_ROUNDTRIP: "1"
+        run: |
+          cargo test --locked --target x86_64-pc-windows-msvc -p jdv-platform-win-setup --test roundtrip_windows \
+            -- --ignored --exact the_windows_round_trip --nocapture
