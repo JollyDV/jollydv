@@ -24,6 +24,13 @@ if [ "$1" = purge ]; then
     deb-systemd-helper purge jdvd.service
     deb-systemd-helper unmask jdvd.service
     rm -rf /var/lib/jdv
+    # jdv-users goes only when nobody is in it: a listed member keeps it, and groupdel refuses an account's
+    # primary group.
+    if entry=$(getent group jdv-users); then
+        if [ -n "${entry##*:}" ] || ! groupdel jdv-users; then
+            echo "jdv: the group jdv-users still has members, so it stays; 'groupdel jdv-users' removes it." >&2
+        fi
+    fi
 fi
 
 exit 0

@@ -62,6 +62,17 @@ impl World {
                      cat {p}/jdv-status"
                 ),
             ),
+            // `group` holds jdv-users' /etc/group line; absent, there is no such group. `primary` makes
+            // groupdel refuse, as it does for an account's primary group.
+            (
+                "getent",
+                format!("if [ -e {p}/group ]; then cat {p}/group; else exit 2; fi"),
+            ),
+            ("groupadd", format!("echo 'jdv-users:x:999:' > {p}/group")),
+            (
+                "groupdel",
+                format!("if [ -e {p}/primary ]; then exit 8; fi\nrm -f {p}/group"),
+            ),
             ("deb-systemd-invoke", String::new()),
             ("systemd-tmpfiles", String::new()),
             ("update-alternatives", String::new()),
@@ -86,6 +97,10 @@ impl World {
         if let Some(text) = text {
             fs::write(self.path(name), text).unwrap();
         }
+    }
+
+    fn group(&self) -> Option<String> {
+        fs::read_to_string(self.path("group")).ok()
     }
 
     fn pending(&self) -> bool {
@@ -330,6 +345,89 @@ fn postinst_installs_the_terminal_alternative() {
         );
         assert!(r.called(&want), "{args:?}: {:?}", r.calls);
     }
+}
+
+const GROUPADD: &str = "groupadd --system jdv-users";
+const GROUPDEL: &str = "groupdel jdv-users";
+
+impl Run {
+    fn count(&self, call: &str) -> usize {
+        self.calls.iter().filter(|c| *c == call).count()
+    }
+}
+
+/// configure makes `jdv-users` once, as a system group with nobody in it; nothing else makes it.
+#[test]
+fn configure_creates_the_group_once() {
+    let w = World::new(true);
+    let r = w.run("postinst.sh", &["configure", ""], false);
+    assert_eq!(r.count(GROUPADD), 1, "{:?}", r.calls);
+    assert_eq!(w.group().as_deref(), Some("jdv-users:x:999:\n"));
+    // A second configure, a reconfigure and an upgrade find it and leave it.
+    for (args, reconfigure) in [
+        (&["configure", ""][..], false),
+        (&["configure", OLD][..], true),
+        (&["configure", OLD][..], false),
+    ] {
+        let r = w.run("postinst.sh", args, reconfigure);
+        assert!(
+            r.called("getent group jdv-users"),
+            "{args:?}: {:?}",
+            r.calls
+        );
+        assert!(!r.called_prefix("groupadd"), "{args:?}: {:?}", r.calls);
+    }
+    for args in [&["abort-remove"][..], &["abort-upgrade", OLD][..]] {
+        let w = World::new(true);
+        let r = w.run("postinst.sh", args, false);
+        assert!(!r.called_prefix("groupadd"), "{args:?}: {:?}", r.calls);
+    }
+}
+
+/// A group that already exists, with its members, is left exactly as it is.
+#[test]
+fn an_existing_group_is_left_as_it_is() {
+    for old in ["", OLD] {
+        let w = World::new(true);
+        w.set("group", Some("jdv-users:x:1234:alice,bob\n"));
+        let r = w.run("postinst.sh", &["configure", old], false);
+        assert!(!r.called_prefix("groupadd") && !r.called_prefix("groupdel"));
+        assert_eq!(w.group().as_deref(), Some("jdv-users:x:1234:alice,bob\n"));
+    }
+}
+
+/// remove leaves the group; purge deletes it only when nobody is in it, and says so when it stays.
+#[test]
+fn postrm_deletes_the_group_on_purge_only_when_empty() {
+    let stays = |r: &Run| r.stderr.contains("jdv-users");
+    let w = World::new(true);
+    w.set("group", Some("jdv-users:x:999:\n"));
+    let r = w.run("postrm.sh", &["remove"], false);
+    assert!(!r.called_prefix("groupdel") && w.group().is_some() && !stays(&r));
+
+    let r = w.run("postrm.sh", &["purge"], false);
+    assert_eq!(r.count(GROUPDEL), 1, "{:?}", r.calls);
+    assert!(w.group().is_none() && !stays(&r), "{}", r.stderr);
+
+    // Listed members: groupdel isn't asked.
+    let w = World::new(true);
+    w.set("group", Some("jdv-users:x:999:alice\n"));
+    let r = w.run("postrm.sh", &["purge"], false);
+    assert!(!r.called_prefix("groupdel"), "{:?}", r.calls);
+    assert!(w.group().is_some() && stays(&r), "{}", r.stderr);
+
+    // An account's primary group: groupdel refuses, and the purge still succeeds.
+    let w = World::new(true);
+    w.set("group", Some("jdv-users:x:999:\n"));
+    w.set("primary", Some(""));
+    let r = w.run("postrm.sh", &["purge"], false);
+    assert!(r.called(GROUPDEL), "{:?}", r.calls);
+    assert!(w.group().is_some() && stays(&r), "{}", r.stderr);
+
+    // No group: nothing to do and nothing said.
+    let w = World::new(true);
+    let r = w.run("postrm.sh", &["purge"], false);
+    assert!(!r.called_prefix("groupdel") && !stays(&r), "{}", r.stderr);
 }
 
 fn put(path: &Path) {
