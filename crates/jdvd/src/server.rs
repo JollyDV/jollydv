@@ -134,17 +134,30 @@ impl std::fmt::Display for NoRestart {
 
 impl std::error::Error for NoRestart {}
 
-/// The TLS configuration was refused, unreadable or not written (code 4).
+/// The TLS configuration was refused, unreadable or not written: the Windows service's code 4.
+#[cfg(any(windows, test))]
 #[derive(Debug)]
 pub struct TlsRefused(pub String);
 
+#[cfg(any(windows, test))]
 impl std::fmt::Display for TlsRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
+#[cfg(any(windows, test))]
 impl std::error::Error for TlsRefused {}
+
+/// The error of a start whose TLS configuration was refused, unreadable or not written. On unix a restart
+/// can't mend it (a key's mode or owner, a bad PEM): it is logged and the exit is status 2, so the unit doesn't
+/// start jdvd again every two seconds to refuse it again. On Windows the service ends with its TLS code.
+fn tls_refused(e: io::Error) -> io::Error {
+    #[cfg(unix)]
+    return refused_start(format!("cannot set up TLS: {e}"));
+    #[cfg(windows)]
+    return io::Error::other(TlsRefused(e.to_string()));
+}
 
 /// Logs `why` and makes it the error of a start that a restart can't mend.
 pub(crate) fn refused_start(why: String) -> io::Error {
@@ -595,8 +608,7 @@ async fn serve_with<P: Platform>(
         .tls_cert
         .as_ref()
         .map(|(c, k)| (c.as_path(), k.as_path()));
-    let tls = tls::server_config(operator, &cfg.tls_dir, &cfg.listen)
-        .map_err(|e| io::Error::other(TlsRefused(e.to_string())))?;
+    let tls = tls::server_config(operator, &cfg.tls_dir, &cfg.listen).map_err(tls_refused)?;
     // Once, for the operator to compare with what a browser shows.
     log::info!(target: "jdv::tls", "{}", tls.log_line());
     let acceptor = TlsAcceptor::from(tls.config);
@@ -1295,6 +1307,12 @@ pub(crate) mod tests {
         let (c, k) = (dir.join("op-cert.pem"), dir.join("op-key.pem"));
         fs::write(&c, params.self_signed(&key).unwrap().pem()).unwrap();
         fs::write(&k, key.serialize_pem()).unwrap();
+        // jdvd refuses a key that group or others can use.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&k, fs::Permissions::from_mode(0o600)).unwrap();
+        }
         (c, k)
     }
 
@@ -2324,6 +2342,36 @@ pub(crate) mod tests {
         assert!(no_restart(&e), "{e}");
         let why = "--webtransport on: this build has no WebTransport";
         assert_eq!(e.to_string(), why);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A key that others can use refuses the start with status 2, which the unit doesn't restart on: started
+    /// again, it would only be refused again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_key_is_status_2() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("jdvd-server-key-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = config(&dir, &[]);
+        let (c, k) = operator_pair(&dir);
+        fs::set_permissions(&k, fs::Permissions::from_mode(0o644)).unwrap();
+        let cfg = Config {
+            tls_cert: Some((c, k.clone())),
+            ..cfg
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let refused = serve(listener, cfg, Unsupported, Pam::new(Arc::new(TestPam)));
+        let e = tokio::time::timeout(Duration::from_secs(5), refused)
+            .await
+            .expect("refused at once")
+            .unwrap_err();
+        assert!(no_restart(&e), "{e}");
+        let why = format!(
+            "TLS key {} has group or other permission bits (mode 0644)",
+            k.display()
+        );
+        assert!(e.to_string().contains(&why), "{e}");
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,8 +1,9 @@
 //! TLS certificate setup and the `/source` body, which names the repository and the release version.
 //!
 //! An operator-supplied certificate and key are used as given. Otherwise a self-signed pair is made
-//! once with rcgen and kept (mode 0600) in the TLS directory, `/var/lib/jdv/tls` by default; on
-//! Windows each of its files is judged through the trusted-files seam (win_tls.rs).
+//! with rcgen for this host's names and kept (mode 0600) in the TLS directory, `/var/lib/jdv/tls` by default; on
+//! Windows each of its files is judged through the trusted-files seam (win_tls.rs). On unix a private key that
+//! group or others can use, or that another user owns, stops the start, whichever pair it belongs to.
 //! The QUIC listener's pinned certificate is made in memory and never written.
 
 use std::fs::{self, File};
@@ -24,6 +25,16 @@ pub const DEFAULT_TLS_DIR: &str = "/var/lib/jdv/tls";
 
 fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
+}
+
+/// The bytes of `path`; an error names `what` the file is, and its path.
+fn read_named(what: &str, path: &Path) -> io::Result<Vec<u8>> {
+    fs::read(path).map_err(|e| named(what, path, e))
+}
+
+/// `e` with `what` the file is and its path before it.
+fn named(what: &str, path: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{what} {}: {e}", path.display()))
 }
 
 /// The `/source` response body: `url` (where this build's source code is) and the release
@@ -155,9 +166,8 @@ fn config_for(
     let ((cert, key), source) = match operator {
         Some((c, k)) => {
             eprintln!("jdvd: TLS: using operator certificate {}", c.display());
-            #[cfg(unix)]
-            warn_if_shared(k);
-            ((fs::read(c)?, fs::read(k)?), Source::Operator)
+            let cert = read_named("TLS certificate", c)?;
+            ((cert, private_key(k)?), Source::Operator)
         }
         #[cfg(unix)]
         None => {
@@ -179,7 +189,7 @@ fn config_for(
                      host's and the listen addresses; made a new one ({own_pair})"
                 ),
             }
-            let pair = (fs::read(&own.0)?, fs::read(&own.1)?);
+            let pair = (fs::read(&own.0)?, private_key(&own.1)?);
             (pair, Source::BuiltIn { new })
         }
         // The bytes of the handles judged `Private`, the pair written first when it is not there.
@@ -273,21 +283,44 @@ pub fn pinned(now: OffsetDateTime) -> io::Result<Pinned> {
     })
 }
 
-/// Warns when the operator's key (a symlink is followed) is readable by group or others. jdvd
-/// still uses it; a metadata error is left to the read that follows.
+/// Why jdvd won't serve the private key at `key`, whose file has this `mode` and `owner`: a group or other
+/// permission bit, or an owner that is neither root nor `me`, the uid jdvd runs as. Anyone who can read the key
+/// can pass for this host, and anyone who can write it chooses the key. `None` when the key may be served.
 #[cfg(unix)]
-fn warn_if_shared(key: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(m) = fs::metadata(key) {
-        let mode = m.permissions().mode() & 0o7777;
-        if mode & 0o077 != 0 {
-            log::warn!(
-                target: "jdv::tls",
-                "TLS key {0} is readable by group or others (mode {mode:04o}); `chmod 600 {0}` fixes it",
-                key.display()
-            );
-        }
+fn key_refusal(key: &Path, mode: u32, owner: u32, me: u32) -> Option<String> {
+    let (k, mode) = (key.display(), mode & 0o7777);
+    if mode & 0o077 != 0 {
+        return Some(format!(
+            "TLS key {k} has group or other permission bits (mode {mode:04o}); `chmod 600 {k}` fixes it"
+        ));
     }
+    (owner != 0 && owner != me).then(|| {
+        format!("TLS key {k} (mode {mode:04o}) is owned by uid {owner}, not by root or jdvd's own uid {me}")
+    })
+}
+
+/// The bytes of the private key jdvd is about to serve, the operator's or its own (a symlink is followed): read
+/// from the one handle whose mode and owner pass [`key_refusal`], so the file judged is the file read.
+#[cfg(unix)]
+fn private_key(key: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let unread = |e| named("TLS key", key, e);
+    let mut file = File::open(key).map_err(unread)?;
+    let m = file.metadata().map_err(unread)?;
+    let me = rustix::process::geteuid().as_raw();
+    if let Some(why) = key_refusal(key, m.mode(), m.uid(), me) {
+        return Err(other(why));
+    }
+    let mut pem = Vec::new();
+    file.read_to_end(&mut pem).map_err(unread)?;
+    Ok(pem)
+}
+
+/// On Windows the operator's key is read as it is; the built-in key's access list is win_tls.rs's.
+#[cfg(windows)]
+fn private_key(key: &Path) -> io::Result<Vec<u8>> {
+    read_named("TLS key", key)
 }
 
 /// The text of the `names` file for `names`: one a line.
@@ -620,6 +653,8 @@ mod tests {
         let (c, k) = (s.0.join("c.pem"), s.0.join("k.pem"));
         fs::write(&c, ck.cert.pem()).unwrap();
         fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&k, fs::Permissions::from_mode(0o600)).unwrap();
         config_for(Some((&c, &k)), &s.0, &own_names(Some("box-7"), &[])).unwrap();
         assert_eq!(fs::read_to_string(&c).unwrap(), ck.cert.pem());
         assert!(!s.0.join("names").exists());
@@ -707,6 +742,8 @@ mod tests {
         let (c, k) = (supplied.0.join("c.pem"), supplied.0.join("k.pem"));
         fs::write(&c, ck.cert.pem()).unwrap();
         fs::write(&k, ck.signing_key.serialize_pem()).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&k, fs::Permissions::from_mode(0o600)).unwrap();
         let dir = scratch("op-dir");
         server_config(Some((&c, &k)), &dir.0, &[]).unwrap();
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
@@ -722,6 +759,28 @@ mod tests {
         assert!(server_config(Some((&d.join("none"), &d.join("none"))), d, &[]).is_err());
     }
 
+    /// A certificate or key that can't be opened is named in the error.
+    #[test]
+    fn a_file_that_cannot_be_opened_is_named() {
+        let s = scratch("unopened");
+        let (c, k) = (s.0.join("c.pem"), s.0.join("k.pem"));
+        let refused = |c: &Path, k: &Path| match server_config(Some((c, k)), &s.0, &[]) {
+            Ok(_) => panic!("served"),
+            Err(e) => e.to_string(),
+        };
+        let no_cert = refused(&c, &k);
+        assert!(
+            no_cert.starts_with(&format!("TLS certificate {}: ", c.display())),
+            "{no_cert}"
+        );
+        fs::write(&c, "").unwrap();
+        let no_key = refused(&c, &k);
+        assert!(
+            no_key.starts_with(&format!("TLS key {}: ", k.display())),
+            "{no_key}"
+        );
+    }
+
     /// Writes an operator pair in `d` with the key at `mode`; returns (cert, key).
     #[cfg(unix)]
     fn operator_pair(d: &Path, mode: u32) -> (PathBuf, PathBuf) {
@@ -733,29 +792,32 @@ mod tests {
         (c, k)
     }
 
+    /// What the start says of a key at `mode` that group or others can use.
     #[cfg(unix)]
-    fn mode_warning(k: &Path, mode: u32) -> String {
+    fn shared(k: &Path, mode: u32) -> String {
+        let k = k.display();
         format!(
-            "WARN jdv::tls: TLS key {0} is readable by group or others (mode {mode:04o}); `chmod 600 {0}` fixes it",
-            k.display()
+            "TLS key {k} has group or other permission bits (mode {mode:04o}); `chmod 600 {k}` fixes it"
         )
     }
 
+    /// Any group or other bit on the key stops the start, with the path and the mode.
     #[cfg(unix)]
     #[test]
-    fn group_or_world_readable_operator_key_warns_once_and_still_builds() {
-        for mode in [0o644, 0o640] {
+    fn a_key_with_a_group_or_other_bit_is_refused() {
+        for mode in [0o640, 0o604, 0o644, 0o610, 0o601] {
             let s = scratch(&format!("mode-{mode:o}"));
             let (c, k) = operator_pair(&s.0, mode);
-            crate::log::capture::start();
-            server_config(Some((&c, &k)), &s.0, &[]).unwrap();
-            assert_eq!(crate::log::capture::take(), [mode_warning(&k, mode)]);
+            let e = server_config(Some((&c, &k)), &s.0, &[])
+                .err()
+                .expect("refused");
+            assert_eq!(e.to_string(), shared(&k, mode));
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn private_operator_key_logs_nothing() {
+    fn a_key_only_its_owner_can_use_passes() {
         for mode in [0o600, 0o400] {
             let s = scratch(&format!("mode-{mode:o}"));
             let (c, k) = operator_pair(&s.0, mode);
@@ -768,31 +830,47 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlinked_operator_key_is_judged_by_its_target() {
-        for (mode, warns) in [(0o600, false), (0o644, true)] {
+        for (mode, refused) in [(0o600, false), (0o644, true)] {
             let s = scratch(&format!("link-{mode:o}"));
             let (c, k) = operator_pair(&s.0, mode);
             let link = s.0.join("privkey.pem");
             std::os::unix::fs::symlink(&k, &link).unwrap();
-            crate::log::capture::start();
-            server_config(Some((&c, &link)), &s.0, &[]).unwrap();
-            let want: Vec<String> = if warns {
-                vec![mode_warning(&link, mode)]
-            } else {
-                vec![]
-            };
-            assert_eq!(crate::log::capture::take(), want);
+            let e = server_config(Some((&c, &link)), &s.0, &[]).err();
+            let want = refused.then(|| shared(&link, mode));
+            assert_eq!(e.map(|e| e.to_string()), want);
         }
     }
 
+    /// The key's owner must be root or the uid jdvd runs as.
     #[cfg(unix)]
     #[test]
-    fn self_signed_key_is_not_checked() {
-        let s = scratch("own-unchecked");
+    fn a_key_owned_by_another_uid_is_refused() {
+        let k = Path::new("/etc/jdv/key.pem");
+        for (owner, me) in [(0, 0), (0, 1000), (1000, 1000)] {
+            assert_eq!(key_refusal(k, 0o100600, owner, me), None, "{owner} {me}");
+        }
+        let theirs = key_refusal(k, 0o100600, 1001, 1000).expect("refused");
+        assert_eq!(
+            theirs,
+            "TLS key /etc/jdv/key.pem (mode 0600) is owned by uid 1001, not by root or jdvd's own uid 1000"
+        );
+        assert!(
+            key_refusal(k, 0o100400, 1000, 0).is_some(),
+            "root serves root's keys only"
+        );
+    }
+
+    /// The key jdvd wrote itself passes; made readable by others afterwards, it stops the start as any key does.
+    #[cfg(unix)]
+    #[test]
+    fn the_built_in_key_is_checked_too() {
+        let s = scratch("own-checked");
         server_config(None, &s.0, &[]).unwrap();
-        fs::set_permissions(s.0.join("key.pem"), fs::Permissions::from_mode(0o644)).unwrap();
-        crate::log::capture::start();
         server_config(None, &s.0, &[]).unwrap();
-        assert!(crate::log::capture::take().is_empty());
+        let key = s.0.join("key.pem");
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
+        let e = server_config(None, &s.0, &[]).err().expect("refused");
+        assert_eq!(e.to_string(), shared(&key, 0o644));
     }
 
     /// A made time with whole seconds, as X.509 records them.
