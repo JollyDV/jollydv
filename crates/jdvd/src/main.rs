@@ -20,6 +20,7 @@ mod lifecycle;
 mod liveness;
 mod log;
 mod login;
+mod login_budget;
 #[cfg(unix)]
 mod platform;
 // On Windows, the stand-in for platform.rs.
